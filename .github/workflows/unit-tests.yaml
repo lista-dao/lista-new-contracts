@@ -1,5 +1,18 @@
 name: Run foundry tests
-on: [pull_request]
+on:
+  pull_request:
+    # Docs-only PRs (audit reports, markdown) cannot change compiled code: skip the test run.
+    # A PR that touches any other file still runs the full suite.
+    paths-ignore:
+      - "**.md"
+      - "**.pdf"
+      - "docs/**"
+  workflow_dispatch:
+
+# A new push to the same PR cancels the run it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   tests:

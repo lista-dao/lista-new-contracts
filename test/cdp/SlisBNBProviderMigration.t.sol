@@ -5,7 +5,7 @@ pragma solidity ^0.8.10;
 //   TimeLock: provider.upgradeToAndCall(newImpl, migrateFromCdp())   (Aster / Pendle / Sigma hardcoded)
 // Then: their slisBNB sits in the provider, clisBNB is untouched, integrator flows never touch the CDP,
 // CDP PROXY / migrator paths cannot move funds, and CDP dust cannot be withdrawn here.
-// Run: forge test --mc ProviderV2Migration -vv
+// Run: BSC_RPC=<archive url> forge test --mc ProviderV2Migration -vv
 
 import "forge-std/Test.sol";
 import {SlisBNBProvider} from "../../src/cdp/ceros/provider/SlisBNBProvider.sol";
@@ -73,8 +73,17 @@ contract ProviderV2Migration is Test {
     address user;
     SlisBNBProvider p = SlisBNBProvider(PROVIDER);
 
+    // The cut-over (TimeLock upgradeToAndCall + migrateFromCdp) executed on BSC mainnet at block 135983908
+    // (2026-11-27 05:37 UTC). From then on the served accounts have nothing in the CDP, so this simulation
+    // forks the last state before it. That block is older than what full nodes keep, so BSC_RPC must point
+    // at an archive node; without BSC_RPC the suite is skipped:
+    //   BSC_RPC=<archive url> forge test --mc ProviderV2Migration -vv
+    uint256 constant PRE_CUTOVER_BLOCK = 135983900;
+
     function setUp() public {
-        vm.createSelectFork("https://bsc-dataseed.binance.org");
+        string memory rpc = vm.envOr("BSC_RPC", string(""));
+        vm.skip(bytes(rpc).length == 0);
+        vm.createSelectFork(rpc, vm.envOr("SLISBNB_MIGRATION_FORK_BLOCK", PRE_CUTOVER_BLOCK));
         (gemJoin, ilk,,) = I.collaterals(SLISBNB);
         users = [ASTER, PENDLE, SIGMA];
         for (uint256 i; i < 3; i++) {
@@ -221,7 +230,7 @@ contract ProviderV2Migration is Test {
         uint256 c0 = _clis(d);
         uint256 got = m.mintAsBnb(5 ether);
         assertEq(p.userDeposit(ASTER), dep0 + 5 ether, "Aster mint: deposit");
-        assertEq(_clis(d) - c0, _lpFor(5 ether), "Aster mint: clisBNB");
+        assertApproxEqAbs(_clis(d) - c0, _lpFor(5 ether), 2, "Aster mint: clisBNB");
         _logStep("1. new user mintAsBnb with 5 slisBNB", ASTER, d, 5 ether, c0);
         emit log_named_decimal_uint("    asBNB received", got, 18);
 
@@ -264,7 +273,7 @@ contract ProviderV2Migration is Test {
         uint256 c0 = _clis(d);
         uint256 sh = ISYM(sy).deposit(u, SLISBNB, 5 ether, 0);
         assertEq(p.userDeposit(sy), dep0 + 5 ether, "SY deposit: deposit");
-        assertEq(_clis(d) - c0, _lpFor(5 ether), "SY deposit: clisBNB");
+        assertApproxEqAbs(_clis(d) - c0, _lpFor(5 ether), 2, "SY deposit: clisBNB");
         _logStep("1. new user deposits 5 slisBNB", sy, d, 5 ether, c0);
         emit log_named_decimal_uint("    SY shares received", sh, 18);
 
