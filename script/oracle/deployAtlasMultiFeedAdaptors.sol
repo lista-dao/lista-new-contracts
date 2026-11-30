@@ -64,13 +64,15 @@ contract DeployAtlasMultiFeedAdaptors is Script {
     // Feed("VSTB/USD", 1102, 60)
     // Feed("TMFB/USD", 1103, 60)
     // Feed("BRKBB/USD", 1104, 60)
-    // ----- Batch 8 -----
-    Feed[] memory feeds = new Feed[](5);
-    feeds[0] = Feed("APPB/USD", 1125, 60);
-    feeds[1] = Feed("BSPB/USD", 1126, 60);
-    feeds[2] = Feed("GEVB/USD", 1127, 60);
-    feeds[3] = Feed("SKDDB/USD", 1128, 60);
-    feeds[4] = Feed("SKUUB/USD", 1129, 60);
+    // ----- Batch 8 (already deployed) -----
+    // Feed("APPB/USD", 1125, 60)
+    // Feed("BSPB/USD", 1126, 60)
+    // Feed("GEVB/USD", 1127, 60)
+    // Feed("SKDDB/USD", 1128, 60)
+    // Feed("SKUUB/USD", 1129, 60)
+    // ----- Batch 9 -----
+    Feed[] memory feeds = new Feed[](1);
+    feeds[0] = Feed("ANTB/USD", 1169, 60);
 
     return _deploy(feeds, vm.envUint("DEPLOYER_PRIVATE_KEY"));
   }
