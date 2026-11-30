@@ -13,6 +13,8 @@ contract SafeGuardScript is Script {
 
   function setUp() public {}
 
+  /// @dev The guard uses transient storage (TLOAD / TSTORE): deploy only on chains with Cancun (EIP-1153), or every
+  /// Safe tx on it, the escape hatch included, reverts. BSC, Ethereum and Robinhood Chain have it.
   function run() public {
     uint256 deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
     address deployer = vm.addr(deployerPrivateKey);

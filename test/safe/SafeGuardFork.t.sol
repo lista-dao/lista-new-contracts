@@ -44,6 +44,66 @@ interface IERC20 {
   function balanceOf(address) external view returns (uint256);
 }
 
+interface ISafeModules {
+  function enableModule(address) external;
+  function execTransactionFromModule(address, uint256, bytes calldata, uint8) external returns (bool);
+}
+
+/// A Safe module that runs a Safe self-call when triggered: changes Safe settings without a guarded self-call.
+contract ReentryModule {
+  function run(address safe, bytes calldata data) external {
+    require(ISafeModules(safe).execTransactionFromModule(safe, 0, data, 0), "module call failed");
+  }
+}
+
+/// Any contract: `approve(x, 0)` on it is Routine. Inside a Routine batch it submits an owner-signed escape call of the
+/// same Safe (no executor needed); were that allowed, its checkAfterExecution would settle the running batch early.
+contract NestedSafeTx {
+  bytes public err;
+
+  function approve(address, uint256) external returns (bool) {
+    (address safe, address guard, bytes memory sigs) = abi.decode(data, (address, address, bytes));
+    try
+      ISafe13(safe).execTransaction(
+        guard,
+        0,
+        abi.encodeCall(SafeGuard.cancelEscape, (bytes32(uint256(1)))),
+        0,
+        1, // safeTxGas != 0: a failing call would not revert the nested Safe tx
+        0,
+        0,
+        address(0),
+        payable(address(0)),
+        sigs
+      )
+    {} catch (bytes memory e) {
+      err = e;
+    }
+    return true;
+  }
+
+  bytes internal data;
+
+  function arm(address safe, address guard, bytes calldata sigs) external {
+    data = abi.encode(safe, guard, sigs);
+  }
+}
+
+/// Records whether MultiSendCallOnly turned `to == 0` into a call to the delegating contract.
+contract ZeroTargetProbe {
+  bool public selfCalled;
+
+  function run(address ms) external {
+    bytes memory txs = abi.encodePacked(uint8(0), address(0), uint256(0), uint256(4), bytes4(0x12345678));
+    (bool ok, ) = ms.delegatecall(abi.encodeWithSignature("multiSend(bytes)", txs));
+    require(ok, "multiSend failed");
+  }
+
+  fallback() external {
+    selfCalled = true;
+  }
+}
+
 /// The guard the Safes run today: per-nonce auditor hash, no delay. v2 keeps the addMessageHash ABI.
 interface IOldGuard {
   function executors(address) external view returns (address[] memory);
@@ -207,7 +267,8 @@ abstract contract SafeGuardForkBase is Test {
     t.gasPrice = 1;
     t.gasToken = LISTA;
     t.refundReceiver = REFUND_RECEIVER;
-    t.baseGas = IERC20(LISTA).balanceOf(address(safe)) - 1e6;
+    uint256 bal = IERC20(LISTA).balanceOf(address(safe));
+    t.baseGas = bal > 1e6 ? bal - 1e6 : 0; // a Safe may hold no LISTA (audit PATH-S10-001)
   }
 }
 
@@ -415,5 +476,151 @@ contract SafeGuardForkTest is SafeGuardForkBase {
   function test_escapeExemptionIsExact() public {
     // removeAuditor straight from the Safe is Config
     _run(_call(address(guard), 0, abi.encodeCall(SafeGuard.removeAuditor, (auditors[0]))), "SafeGuard: NotApproved");
+  }
+
+  function test_escapeExpires() public {
+    _run(_call(address(guard), 0, abi.encodeCall(SafeGuard.proposeGuardChange, (address(0)))), "");
+    vm.warp(block.timestamp + 14 days);
+    _run(_call(safes[0], 0, abi.encodeWithSignature("setGuard(address)", address(0))), "SafeGuard: NotApproved");
+  }
+
+  /* ============ after execution ============ */
+
+  function test_capNotCountedWhenTheCallFails() public {
+    STx memory t = _transfer(TO, 10 ether);
+    t.safeTxGas = 100_000; // with safeTxGas set, a failing inner call does not revert the Safe tx
+    _approve(auditors[0], t);
+    vm.mockCallRevert(LISTA, t.data, "");
+    _run(t, "");
+    assertEq(guard.used(address(safe), LISTA), 0);
+    vm.clearMockedCalls();
+
+    STx memory u = _transfer(TO, 10 ether);
+    _approve(auditors[0], u);
+    _run(u, "");
+    assertEq(guard.used(address(safe), LISTA), 10 ether);
+  }
+
+  function test_allowanceCapOnARealToken() public {
+    vm.prank(address(safe));
+    guard.setAllowanceCap(LISTA, OUTSIDER, 5 ether);
+    STx memory ok = _call(LISTA, 0, abi.encodeCall(IERC20.approve, (OUTSIDER, 5 ether)));
+    _approve(auditors[0], ok);
+    _run(ok, "");
+
+    STx memory over = _call(LISTA, 0, abi.encodeCall(IERC20.approve, (OUTSIDER, 5 ether + 1)));
+    _approve(auditors[0], over);
+    _run(over, "SafeGuard: Timelocked");
+    _approve(auditors[1], over);
+    _run(over, ""); // emergency
+  }
+
+  function test_ruledAmountOnARealSafe() public {
+    // a deposit-like call whose amount is capped in LISTA; the target only has to accept the call
+    bytes4 sel = bytes4(keccak256("deposit(uint256,address)"));
+    SafeGuard.Rule memory r;
+    r.tier = guard.ROUTINE();
+    r.recipientWords = 1 << 1;
+    r.amount0.mode = guard.AMT_FIXED();
+    r.amount0.token = LISTA;
+    vm.prank(address(safe));
+    guard.setRule(REFUND_RECEIVER, sel, r);
+    STx memory t = _call(REFUND_RECEIVER, 0, abi.encodeWithSelector(sel, CAP, address(safe)));
+    _approve(auditors[0], t);
+    _run(t, "");
+    assertEq(guard.used(address(safe), LISTA), CAP);
+    STx memory u = _call(REFUND_RECEIVER, 0, abi.encodeWithSelector(sel, 1, address(safe)));
+    _approve(auditors[0], u);
+    _run(u, "SafeGuard: Timelocked");
+  }
+
+  /// a Routine call that makes an enabled module change Safe settings is reverted after execution
+  function test_settingsChangedThroughAModuleRevert() public {
+    ReentryModule m = new ReentryModule();
+    vm.prank(address(safe));
+    ISafeModules(address(safe)).enableModule(address(m)); // set up straight from the Safe
+    SafeGuard.Rule memory r;
+    r.tier = guard.ROUTINE();
+    vm.prank(address(safe));
+    guard.setRule(address(m), ReentryModule.run.selector, r);
+
+    bytes memory lower = abi.encodeWithSignature("changeThreshold(uint256)", 1);
+    STx memory t = _call(address(m), 0, abi.encodeCall(ReentryModule.run, (address(safe), lower)));
+    _approve(auditors[0], t);
+    _run(t, "SafeGuard: SafeChanged");
+
+    bytes memory addModule = abi.encodeWithSignature("enableModule(address)", OUTSIDER);
+    STx memory u = _call(address(m), 0, abi.encodeCall(ReentryModule.run, (address(safe), addModule)));
+    _approve(auditors[0], u);
+    _run(u, "SafeGuard: SafeChanged");
+
+    STx memory ok = _call(address(m), 0, abi.encodeCall(ReentryModule.run, (address(safe), bytes(""))));
+    _approve(auditors[0], ok);
+    _run(ok, "");
+  }
+
+  /* ============ independent review ============ */
+
+  /// owners pre-approve (approveHash) the nested escape call at `nonce`
+  function _nestedSigs(uint256 nonce) internal returns (bytes memory sigs) {
+    bytes32 h = safe.getTransactionHash(
+      address(guard),
+      0,
+      abi.encodeCall(SafeGuard.cancelEscape, (bytes32(uint256(1)))),
+      0,
+      1,
+      0,
+      0,
+      address(0),
+      address(0),
+      nonce
+    );
+    for (uint256 i; i < signers.length; i++) {
+      vm.prank(signers[i]);
+      safe.approveHash(h);
+      sigs = abi.encodePacked(sigs, bytes32(uint256(uint160(signers[i]))), bytes32(0), uint8(1));
+    }
+  }
+
+  /// a Routine batch [transfer(TO, CAP), nested.approve(x, 0)] whose nested Safe tx is refused, so the batch is
+  /// settled by its own checkAfterExecution: the cap counts it and binds the next one
+  function _nestedTxIsRefused(address ms) internal {
+    deal(LISTA, address(safe), 10 * CAP);
+    NestedSafeTx nested = new NestedSafeTx();
+    for (uint256 i; i < 2; i++) {
+      nested.arm(address(safe), address(guard), _nestedSigs(safe.nonce() + 1));
+      STx memory t = _batch(
+        ms,
+        abi.encodePacked(
+          _packed(LISTA, abi.encodeCall(IERC20.transfer, (TO, CAP))),
+          _packed(address(nested), abi.encodeCall(IERC20.approve, (OUTSIDER, 0)))
+        )
+      );
+      _approve(auditors[0], t);
+      _run(t, i == 0 ? "" : "SafeGuard: Timelocked");
+    }
+    assertEq(nested.err(), abi.encodeWithSignature("Error(string)", "SafeGuard: Reentrant"));
+    assertEq(guard.used(address(safe), LISTA), CAP);
+  }
+
+  function test_nestedSafeTxRefused_safe130() public {
+    _nestedTxIsRefused(MULTISEND_CALL_ONLY);
+  }
+
+  function test_nestedSafeTxRefused_safe141() public {
+    if (safe141 == address(0)) vm.skip(true);
+    _migrate(safe141, MULTISEND_CALL_ONLY_141);
+    _nestedTxIsRefused(MULTISEND_CALL_ONLY_141);
+  }
+
+  /// none of the allowlisted MultiSendCallOnly versions replaces to == 0 with the Safe (audit MATH-003)
+  function test_multiSendCallOnlyKeepsZeroTarget() public {
+    address[3] memory ms = [MULTISEND_CALL_ONLY, 0xA1dabEF33b3B82c7814B6D82A79e50F4AC44102B, MULTISEND_CALL_ONLY_141];
+    for (uint256 i; i < ms.length; i++) {
+      assertGt(ms[i].code.length, 0, "no code");
+      ZeroTargetProbe p = new ZeroTargetProbe();
+      p.run(ms[i]);
+      assertFalse(p.selfCalled(), "to == 0 became a self-call");
+    }
   }
 }
