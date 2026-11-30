@@ -76,14 +76,18 @@ contract ProviderV2Migration is Test {
     // The cut-over (TimeLock upgradeToAndCall + migrateFromCdp) executed on BSC mainnet at block 135983908
     // (2026-11-27 05:37 UTC). From then on the served accounts have nothing in the CDP, so this simulation
     // forks the last state before it. That block is older than what full nodes keep, so BSC_RPC must point
-    // at an archive node; without BSC_RPC the suite is skipped:
+    // at an archive node; without BSC_RPC, or when the endpoint refuses the connection, the suite is skipped:
     //   BSC_RPC=<archive url> forge test --mc ProviderV2Migration -vv
     uint256 constant PRE_CUTOVER_BLOCK = 135983900;
 
     function setUp() public {
         string memory rpc = vm.envOr("BSC_RPC", string(""));
         vm.skip(bytes(rpc).length == 0);
-        vm.createSelectFork(rpc, vm.envOr("SLISBNB_MIGRATION_FORK_BLOCK", PRE_CUTOVER_BLOCK));
+        try vm.createSelectFork(rpc, vm.envOr("SLISBNB_MIGRATION_FORK_BLOCK", PRE_CUTOVER_BLOCK)) {}
+        catch {
+            console2.log("BSC_RPC refused the fork, skipping ProviderV2Migration");
+            vm.skip(true);
+        }
         (gemJoin, ilk,,) = I.collaterals(SLISBNB);
         users = [ASTER, PENDLE, SIGMA];
         for (uint256 i; i < 3; i++) {
