@@ -3,7 +3,7 @@ pragma solidity ^0.8.20;
 
 import "forge-std/Test.sol";
 import { Script } from "forge-std/Script.sol";
-import { Upgrades } from "openzeppelin-foundry-upgrades/Upgrades.sol";
+import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { EmergencySwitchHub } from "../src/emergencySwitchHub/EmergencySwitchHub.sol";
 import { PausableMock } from "../src/emergencySwitchHub/PausableMock.sol";
 
@@ -14,6 +14,10 @@ import { PausableMock } from "../src/emergencySwitchHub/PausableMock.sol";
  *        DEFAULT_ADMIN = Robinhood timelock (same admin as the production hub)
  *        MANAGER       = PAUSER = 0xEEfe... Safe (same on every chain)
  *      The deployer only holds DEFAULT_ADMIN / MANAGER during the script and renounces both.
+ *
+ *      Signer-compatible: the broadcaster is the --sender (e.g. the
+ *      TG signer flow with --unlocked), and no FFI is needed (the impl and the ERC1967Proxy are
+ *      deployed explicitly instead of through openzeppelin-foundry-upgrades).
  */
 contract DeployEmergencySwitchHubRehearsalScript is Script {
   address constant ADMIN = 0x28C7783e9F1DD7ec9ccb1939a78D0F3c3785DB41;
@@ -27,19 +31,20 @@ contract DeployEmergencySwitchHubRehearsalScript is Script {
   /**
    * @dev Run the script
    * robinhood (4663):
-   * forge script script/DeployEmergencySwitchHubRehearsal.s.sol --rpc-url $RPC_URL_4663 --broadcast -vvv
+   * forge script script/DeployEmergencySwitchHubRehearsal.s.sol --rpc-url $RPC_URL_4663 --sender <deployer> --broadcast -vvv
    */
   function run() public {
     require(block.chainid == 4663, "Robinhood Chain only");
 
-    uint256 deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
-    address deployer = vm.addr(deployerPrivateKey);
+    vm.startBroadcast();
+    // With vm.startBroadcast() and no argument, msg.sender is the broadcasting --sender.
+    address deployer = msg.sender;
     console.log("Deployer: %s", deployer);
 
-    vm.startBroadcast(deployerPrivateKey);
-    address proxy = Upgrades.deployUUPSProxy(
-      "EmergencySwitchHub.sol",
-      abi.encodeCall(EmergencySwitchHub.initialize, (deployer, deployer, PAUSER))
+    // Impl + proxy with atomic init: no window in which the proxy is uninitialised.
+    address impl = address(new EmergencySwitchHub());
+    address proxy = address(
+      new ERC1967Proxy(impl, abi.encodeCall(EmergencySwitchHub.initialize, (deployer, deployer, PAUSER)))
     );
     EmergencySwitchHub hub = EmergencySwitchHub(proxy);
 
@@ -54,15 +59,17 @@ contract DeployEmergencySwitchHubRehearsalScript is Script {
     hub.renounceRole(DEFAULT_ADMIN_ROLE, deployer);
     vm.stopBroadcast();
 
-    _check(hub, mocks);
+    _check(hub, impl, mocks);
 
     console.log("EmergencySwitchHub proxy address: %s", proxy);
-    console.log("EmergencySwitchHub impl address: %s", Upgrades.getImplementationAddress(proxy));
+    console.log("EmergencySwitchHub impl address: %s", impl);
     console.log("PausableMock Moolah: %s", mocks[0]);
     console.log("PausableMock LiquidationVault: %s", mocks[1]);
   }
 
-  function _check(EmergencySwitchHub hub, address[] memory mocks) internal view {
+  function _check(EmergencySwitchHub hub, address impl, address[] memory mocks) internal view {
+    bytes32 implSlot = bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1);
+    require(address(uint160(uint256(vm.load(address(hub), implSlot)))) == impl, "impl slot");
     _checkRole(hub, DEFAULT_ADMIN_ROLE, ADMIN);
     _checkRole(hub, MANAGER_ROLE, MANAGER);
     _checkRole(hub, PAUSER_ROLE, PAUSER);
