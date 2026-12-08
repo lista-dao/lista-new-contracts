@@ -62,4 +62,92 @@ contract SGTest is Test {
       mockWallet.execTransaction(to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, "")
     );
   }
+
+  function _execSelf(
+    uint256 value,
+    Enum.Operation operation,
+    uint256 baseGas,
+    uint256 gasPrice,
+    address gasToken,
+    address refundReceiver
+  ) internal returns (bool) {
+    return
+      mockWallet.execTransaction(
+        address(mockWallet),
+        value,
+        "",
+        operation,
+        0,
+        baseGas,
+        gasPrice,
+        gasToken,
+        refundReceiver,
+        ""
+      );
+  }
+
+  function test_emptySelfCallNoOpBypassesHash() public {
+    assertTrue(_execSelf(0, Enum.Operation.Call, 0, 0, address(0), address(0)));
+    // safeTxGas is free: no refund is paid while gasPrice == 0
+    assertTrue(
+      mockWallet.execTransaction(address(mockWallet), 0, "", Enum.Operation.Call, 500_000, 0, 0, address(0), address(0), "")
+    );
+  }
+
+  function test_emptySelfCallWithValueRequiresHash() public {
+    vm.expectRevert("SafeGuard: InvalidHash");
+    _execSelf(1, Enum.Operation.Call, 0, 0, address(0), address(0));
+  }
+
+  function test_emptySelfCallDelegateCallRequiresHash() public {
+    vm.expectRevert("SafeGuard: InvalidHash");
+    _execSelf(0, Enum.Operation.DelegateCall, 0, 0, address(0), address(0));
+  }
+
+  function test_emptySelfCallBaseGasRequiresHash() public {
+    vm.expectRevert("SafeGuard: InvalidHash");
+    _execSelf(0, Enum.Operation.Call, 1, 0, address(0), address(0));
+  }
+
+  function test_emptySelfCallGasPriceRequiresHash() public {
+    vm.expectRevert("SafeGuard: InvalidHash");
+    _execSelf(0, Enum.Operation.Call, 0, 1, address(0), address(0));
+  }
+
+  function test_emptySelfCallGasTokenRequiresHash() public {
+    vm.expectRevert("SafeGuard: InvalidHash");
+    _execSelf(0, Enum.Operation.Call, 0, 0, address(0xdead), address(0));
+  }
+
+  function test_emptySelfCallRefundReceiverRequiresHash() public {
+    vm.expectRevert("SafeGuard: InvalidHash");
+    _execSelf(0, Enum.Operation.Call, 0, 0, address(0), vm.addr(300));
+  }
+
+  function test_emptySelfCallRefundDrainRequiresHash() public {
+    // full refund-drain shape from the report: ERC20 gasToken, huge baseGas/gasPrice, attacker receiver
+    vm.expectRevert("SafeGuard: InvalidHash");
+    _execSelf(0, Enum.Operation.Call, 1e18, 1e18, address(0xdead), vm.addr(300));
+  }
+
+  function test_emptySelfCallWithRefundPassesWhenRegistered() public {
+    uint256[] memory nonces = new uint256[](1);
+    nonces[0] = mockWallet.nonce();
+    bytes32[] memory hashes = new bytes32[](1);
+    hashes[0] = guard.encodeTransactionData(
+      address(mockWallet),
+      0,
+      "",
+      Enum.Operation.Call,
+      0,
+      0,
+      1,
+      address(0xdead),
+      vm.addr(300),
+      nonces[0]
+    );
+    vm.prank(vm.addr(200));
+    guard.addMessageHash(address(mockWallet), nonces, hashes);
+    assertTrue(_execSelf(0, Enum.Operation.Call, 0, 1, address(0xdead), vm.addr(300)));
+  }
 }

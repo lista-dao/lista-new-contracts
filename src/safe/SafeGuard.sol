@@ -181,7 +181,18 @@ contract SafeGuard is BaseTransactionGuard {
     }
 
     if (auditorLength != 0) {
-      if (to != address(msg.sender) || data.length != 0) {
+      // Only a pure no-op self-call (nonce rejection) skips the hash check: any value,
+      // delegatecall or gas refund (Safe pays refund when gasPrice > 0) must be pre-approved.
+      if (
+        to != address(msg.sender) ||
+        data.length != 0 ||
+        value != 0 ||
+        operation != Enum.Operation.Call ||
+        baseGas != 0 ||
+        gasPrice != 0 ||
+        gasToken != address(0) ||
+        refundReceiver != address(0)
+      ) {
         //Check hash
         bytes32 hash = encodeTransactionData(
           to,
