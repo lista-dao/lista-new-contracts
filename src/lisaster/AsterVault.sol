@@ -55,7 +55,7 @@ contract AsterVault is
   /* INITIALIZER */
   /// @param admin             DEFAULT_ADMIN holder (governance multisig).
   /// @param pauser            PAUSER role holder.
-  /// @param manager           MANAGER role holder (rotates `lisAsterManager`).
+  /// @param manager           MANAGER role holder (rotates `lisAsterManager`, unpauses).
   /// @param asterToken_       BSC ASTER token address.
   /// @param astherusVault_    AstherusVault BSC contract address.
   /// @param lisAster_         Deployed LisAster proxy.
@@ -140,11 +140,13 @@ contract AsterVault is
     emit SetLisAsterManager(oldManager, newManager);
   }
 
+  /// @notice Pauses the contract. Callable by PAUSER.
   function pause() external onlyRole(PAUSER) {
     _pause();
   }
 
-  function unpause() external onlyRole(PAUSER) {
+  /// @notice Unpauses the contract. Callable by MANAGER.
+  function unpause() external onlyRole(MANAGER) {
     _unpause();
   }
 

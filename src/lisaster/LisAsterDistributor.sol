@@ -264,12 +264,12 @@ contract LisAsterDistributor is
   }
 
   /* ADMIN */
-  /// @notice PAUSER can fast-trip the contract in an incident;
-  ///         resuming requires the MANAGER multisig to deliberate.
+  /// @notice Pauses the contract. Callable by PAUSER.
   function pause() external onlyRole(PAUSER) {
     _pause();
   }
 
+  /// @notice Unpauses the contract. Callable by MANAGER.
   function unpause() external onlyRole(MANAGER) {
     _unpause();
   }

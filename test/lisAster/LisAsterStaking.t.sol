@@ -107,6 +107,26 @@ contract LisAsterStakingTest is LisAsterBase {
     vm.stopPrank();
   }
 
+  /* ---------------- pause / unpause ---------------- */
+
+  function test_unpause_byManager() public {
+    vm.prank(pauser);
+    staking.pause();
+    vm.prank(manager);
+    staking.unpause();
+    assertFalse(staking.paused());
+  }
+
+  function test_unpause_revertsForPauser() public {
+    vm.prank(pauser);
+    staking.pause();
+    bytes32 role = staking.MANAGER();
+    vm.expectRevert(abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, pauser, role));
+    vm.prank(pauser);
+    staking.unpause();
+    assertTrue(staking.paused());
+  }
+
   /* ---------------- emergencyWithdraw ---------------- */
 
   function test_emergencyWithdraw_lisAster_byManager() public {
