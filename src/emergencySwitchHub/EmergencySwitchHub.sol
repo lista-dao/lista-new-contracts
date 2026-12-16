@@ -6,19 +6,20 @@ import "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import { EnumerableSet } from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import "./interface/IPausable.sol";
+import "./interface/ITimelock.sol";
 
 /**
  * @title Emergency Switch Hub
  * @author Lista
- * @dev pause all/specific core contracts in case of emergency
+ * @dev pause specific contracts, or cancel queued timelock operations, in case of emergency.
+ *      The hub keeps no registry: it can pause any contract that grants it the pausing role, and
+ *      cancel on any timelock that grants it CANCELLER_ROLE.
  */
 contract EmergencySwitchHub is AccessControlEnumerableUpgradeable, UUPSUpgradeable {
-  using EnumerableSet for EnumerableSet.AddressSet;
-
   bytes32 public constant MANAGER = keccak256("MANAGER");
   bytes32 public constant PAUSER = keccak256("PAUSER");
 
-  /// @dev lista dao core contracts
+  /// @dev deprecated and unused, kept only to preserve the storage layout of deployed proxies
   EnumerableSet.AddressSet private pausableContracts;
 
   /// @custom:oz-upgrades-unsafe-allow constructor
@@ -50,106 +51,40 @@ contract EmergencySwitchHub is AccessControlEnumerableUpgradeable, UUPSUpgradeab
   }
 
   /**
-   * @dev Pause all contracts
-   */
-  function pauseAll() external onlyRole(PAUSER) {
-    _togglePausables(true);
-  }
-
-  /**
-   * @dev Unpause all contracts
-   */
-  function unpauseAll() external onlyRole(MANAGER) {
-    _togglePausables(false);
-  }
-
-  /**
-   * @dev Pause specific contracts
+   * @dev Pause specific contracts, skipping those already paused.
+   *      Reverts as a whole if any of them cannot be paused by the hub.
    * @param contracts addresses of contracts to be paused
    */
   function pauseContracts(address[] calldata contracts) external onlyRole(PAUSER) {
-    // check contains in pauableContracts
     for (uint i = 0; i < contracts.length; i++) {
-      address pausable = contracts[i];
-      if (pausableContracts.contains(pausable)) {
-        if (!IPausable(pausable).paused()) {
-          IPausable(pausable).pause();
-        }
+      IPausable pausable = IPausable(contracts[i]);
+      if (!pausable.paused()) {
+        pausable.pause();
       }
     }
   }
 
   /**
-   * @dev Unpause specific contracts
+   * @dev Unpause specific contracts, skipping those not paused.
+   *      Reverts as a whole if any of them cannot be unpaused by the hub.
    * @param contracts addresses of contracts to be unpaused
    */
   function unpauseContracts(address[] calldata contracts) external onlyRole(MANAGER) {
-    // check contains in pauableContracts
     for (uint i = 0; i < contracts.length; i++) {
-      address pausable = contracts[i];
-      if (pausableContracts.contains(pausable)) {
-        if (IPausable(pausable).paused()) {
-          IPausable(pausable).unpause();
-        }
+      IPausable pausable = IPausable(contracts[i]);
+      if (pausable.paused()) {
+        pausable.unpause();
       }
     }
   }
 
   /**
-   * @dev Get all pausable contracts
+   * @dev Cancel a queued timelock operation
+   * @param timelock address of the timelock, which must have granted CANCELLER_ROLE to the hub
+   * @param id operation id
    */
-  function getPausableContracts() external view returns (address[] memory) {
-    address[] memory contracts = new address[](pausableContracts.length());
-    for (uint i = 0; i < pausableContracts.length(); i++) {
-      contracts[i] = pausableContracts.at(i);
-    }
-    return contracts;
-  }
-
-  /* =================================== */
-  /*            ADMIN FUNCTIONS          */
-  /* =================================== */
-
-  /**
-   * @dev Add a pausable contract to the hub
-   */
-  function addPausableContracts(address[] memory pausable) external onlyRole(MANAGER) {
-    require(pausable.length > 0, "hub/empty-addresses-provided");
-    for (uint i = 0; i < pausable.length; i++) {
-      address pausableAddress = pausable[i];
-      require(pausableAddress != address(0), "hub/zero-address-provided");
-      pausableContracts.add(pausableAddress);
-    }
-  }
-
-  /**
-   * @dev Remove a pausable contract from the hub
-   */
-  function removePausableContracts(address[] memory pausable) external onlyRole(MANAGER) {
-    require(pausable.length > 0, "hub/empty-addresses-provided");
-    for (uint i = 0; i < pausable.length; i++) {
-      address pausableAddress = pausable[i];
-      require(pausableAddress != address(0), "hub/zero-address-provided");
-      pausableContracts.remove(pausableAddress);
-    }
-  }
-
-  /* =================================== */
-  /*          INTERNAL FUNCTIONS         */
-  /* =================================== */
-  function _togglePausables(bool pause) internal {
-    for (uint i = 0; i < pausableContracts.length(); i++) {
-      address pausable = pausableContracts.at(i);
-      if (pause) {
-        if (!IPausable(pausable).paused()) {
-          IPausable(pausable).pause();
-        }
-      } else {
-        if (IPausable(pausable).paused()) {
-          IPausable(pausable).unpause();
-        }
-      }
-    }
+  function cancel(address timelock, bytes32 id) external onlyRole(PAUSER) {
+    ITimelock(timelock).cancel(id);
   }
 
   function _authorizeUpgrade(address newImplementation) internal override onlyRole(DEFAULT_ADMIN_ROLE) {}

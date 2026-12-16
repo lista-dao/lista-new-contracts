@@ -8,8 +8,8 @@ import { PausableMock } from "../../src/emergencySwitchHub/PausableMock.sol";
 /**
  * @dev Shared logic for the per-chain rehearsal mock deploy scripts in this folder.
  *      Deploys one PausableMock per name, bound to the rehearsal (mock-only) EmergencySwitchHub
- *      of that chain, never to the production hub. Registering the mocks on the hub (and
- *      removing the old ones) is done afterwards by the MANAGER Safe through a runbook.
+ *      of that chain, never to the production hub. The hub keeps no registry, so the mocks
+ *      need no registration.
  *      Broadcaster: DEPLOYER_PRIVATE_KEY if set, otherwise the --sender (signer flow, see
  *      DeployEmergencySwitchHubRehearsal.s.sol). No other input, no FFI.
  */
