@@ -108,7 +108,9 @@ contract DeployAtlasOracleAdaptors is Script {
       // Feed("SQQQB/USD", 0x20dB4d71c70908Dc5Fd66b4D6005c76c40047D76),
       // Feed("MRNAB/USD", 0x84846012824f993E942519DA3414A43CaBEe6Dd1),
       // Feed("CRWDB/USD", 0xAb645950b9A4d6a52A081B3276A0041f9000a358)
-      Feed("DJTB/USD", 0xc948C346DcA4bCfF297D85CcDf70Fc12cA0b7E81)
+      // Feed("DJTB/USD", 0xc948C346DcA4bCfF297D85CcDf70Fc12cA0b7E81)
+      // ----- Stablecoin push feeds -----
+      Feed("USDC/USD", 0x5DDC6DfFF44086352C31278415155A3F026CF415)
     ];
 
     vm.startBroadcast(deployerPrivateKey);
