@@ -9,8 +9,8 @@ import { PausableMock } from "../src/emergencySwitchHub/PausableMock.sol";
 
 /**
  * @dev Deploys the rehearsal EmergencySwitchHub on Robinhood Chain together with its
- *      PausableMock targets (Moolah, LiquidationVault), registers them, then hands the
- *      roles over so the end state matches the BSC / Ethereum rehearsal hubs:
+ *      PausableMock targets (Moolah, LiquidationVault), then hands the roles
+ *      over so the end state matches the BSC / Ethereum rehearsal hubs:
  *        DEFAULT_ADMIN = Robinhood timelock (same admin as the production hub)
  *        MANAGER       = PAUSER = 0xEEfe... Safe (same on every chain)
  *      The deployer only holds DEFAULT_ADMIN / MANAGER during the script and renounces both.
@@ -51,7 +51,6 @@ contract DeployEmergencySwitchHubRehearsalScript is Script {
     address[] memory mocks = new address[](2);
     mocks[0] = address(new PausableMock("Moolah", proxy));
     mocks[1] = address(new PausableMock("LiquidationVault", proxy));
-    hub.addPausableContracts(mocks);
 
     hub.grantRole(MANAGER_ROLE, MANAGER);
     hub.grantRole(DEFAULT_ADMIN_ROLE, ADMIN);
@@ -74,10 +73,7 @@ contract DeployEmergencySwitchHubRehearsalScript is Script {
     _checkRole(hub, MANAGER_ROLE, MANAGER);
     _checkRole(hub, PAUSER_ROLE, PAUSER);
 
-    address[] memory registered = hub.getPausableContracts();
-    require(registered.length == mocks.length, "registry length");
     for (uint256 i = 0; i < mocks.length; i++) {
-      require(registered[i] == mocks[i], "registry mismatch");
       require(PausableMock(mocks[i]).emergencySwitchHub() == address(hub), "mock hub mismatch");
       require(!PausableMock(mocks[i]).paused(), "mock paused");
     }
