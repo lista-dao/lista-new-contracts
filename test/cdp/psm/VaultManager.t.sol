@@ -1,7 +1,9 @@
 pragma solidity ^0.8.10;
 
 import "forge-std/Test.sol";
-import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+// The repo-wide (v5) ERC1967Proxy, by path: test/cdp/ maps @openzeppelin to v4, and a second ERC1967Proxy
+// artifact would make vm.getCode("ERC1967Proxy.sol") ambiguous for the suites that deploy through Upgrades.
+import { ERC1967Proxy } from "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import "../../../src/cdp/psm/VaultManager.sol";
 import "../../../src/cdp/psm/VenusAdapter.sol";
 import "../../../src/cdp/interfaces/IVBep20Delegate.sol";

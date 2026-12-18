@@ -2,17 +2,25 @@ pragma solidity ^0.8.10;
 
 import "forge-std/Test.sol";
 import "../../../src/cdp/psm/LisUSDPoolSet.sol";
-import "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
-import "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
+// The repo-wide (v5) ERC1967Proxy, by path: test/cdp/ maps @openzeppelin to v4, and a second ERC1967Proxy
+// artifact would make vm.getCode("ERC1967Proxy.sol") ambiguous for the suites that deploy through Upgrades.
+import { ERC1967Proxy } from "lib/openzeppelin-contracts-upgradeable/lib/openzeppelin-contracts/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import "../../../src/cdp/psm/PSM.sol";
 import "../../../src/cdp/psm/VaultManager.sol";
 import "../../../src/cdp/LisUSD.sol";
+
+// The mainnet ProxyAdmin is OpenZeppelin v4; only what the test calls is declared here.
+interface IProxyAdminV4 {
+  function owner() external view returns (address);
+
+  function upgrade(address proxy, address implementation) external;
+}
 
 contract LisUSDPoolTest is Test {
   LisUSDPoolSet lisUSDPool;
   address admin = address(0x1);
   address user1 = address(0x2);
-  ProxyAdmin proxyAdmin = ProxyAdmin(0xBd8789025E91AF10487455B692419F82523D29Be);
+  IProxyAdminV4 proxyAdmin = IProxyAdminV4(0xBd8789025E91AF10487455B692419F82523D29Be);
   address lisUSD = 0x0782b6d8c4551B9760e74c0545a9bCD90bdc41E5;
   address USDC = 0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d;
   address USDT = 0x55d398326f99059fF775485246999027B3197955;
@@ -22,7 +30,7 @@ contract LisUSDPoolTest is Test {
   uint256 MAX_UINT = 115792089237316195423570985008687907853269984665640564039457584007913129639935;
   uint256 MAX_DUTY = 1000000005781378656804590540;
 
-  ProxyAdmin lisUSDProxyAdmin = ProxyAdmin(0x1Fa3E4718168077975fF4039304CC2e19Ae58c4C);
+  IProxyAdminV4 lisUSDProxyAdmin = IProxyAdminV4(0x1Fa3E4718168077975fF4039304CC2e19Ae58c4C);
 
   function setUp() public {
     vm.createSelectFork("bsc");
@@ -48,7 +56,7 @@ contract LisUSDPoolTest is Test {
 
     vm.startPrank(lisUSDAuth);
     LisUSD lisUSDImpl = new LisUSD();
-    lisUSDProxyAdmin.upgrade(ITransparentUpgradeableProxy(lisUSD), address(lisUSDImpl));
+    lisUSDProxyAdmin.upgrade(lisUSD, address(lisUSDImpl));
 
     LisUSD(lisUSD).rely(address(lisUSDPool), 1);
     vm.stopPrank();

@@ -1,14 +1,15 @@
 pragma solidity ^0.8.10;
 
 import "forge-std/Test.sol";
-import "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
-import "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
-import "@openzeppelin/contracts-upgradeable/token/ERC20/utils/SafeERC20Upgradeable.sol";
-import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
 import "../../src/cdp/LisUSD.sol";
-import "../../src/cdp/old/LisUSDOld.sol";
 
+// The mainnet ProxyAdmin is OpenZeppelin v4; only what the test calls is declared here.
+interface IProxyAdminV4 {
+  function owner() external view returns (address);
+
+  function upgrade(address proxy, address implementation) external;
+}
 
 contract LisUSDAclTest is Test {
     address user0 = address(0x0A11AA);
@@ -20,44 +21,43 @@ contract LisUSDAclTest is Test {
     address manager0 = address(0x4A11AA);
     address manager1 = address(0x5A11AA);
 
-    address sender;
+    // stands in for a CDP module holding the MINTER role; HayJoin lost it when the CDP was sunset
+    address minter = address(0x6A11AA);
 
-    uint256 mainnet;
-
-    LisUSDOld oldLisUSD;
+    // HayJoin, no longer a minter: used below as an account with no role
+    address constant HAY_JOIN = 0x4C798F81de7736620Cd8e6510158b1fE758e22F7;
 
     LisUSD lisUSD;
 
     function setUp() public {
-        mainnet = vm.createSelectFork("https://bsc-dataseed.binance.org");
-        oldLisUSD = LisUSDOld(0x0782b6d8c4551B9760e74c0545a9bCD90bdc41E5);
+        vm.createSelectFork("https://bsc-dataseed.binance.org");
 
-        // HayJoin
-        vm.startPrank(0x4C798F81de7736620Cd8e6510158b1fE758e22F7);
-        oldLisUSD.mint(user0, 100 ether);
-        vm.stopPrank();
-
-        assertEq(100 ether, oldLisUSD.balanceOf(user0));
-
-        ProxyAdmin proxyAdmin = ProxyAdmin(address(0x1Fa3E4718168077975fF4039304CC2e19Ae58c4C));
+        IProxyAdminV4 proxyAdmin = IProxyAdminV4(address(0x1Fa3E4718168077975fF4039304CC2e19Ae58c4C));
         vm.startPrank(address(proxyAdmin.owner()));
         LisUSD newLisUSD = new LisUSD();
-        ITransparentUpgradeableProxy proxy = ITransparentUpgradeableProxy(address(0x0782b6d8c4551B9760e74c0545a9bCD90bdc41E5));
+        address proxy = address(0x0782b6d8c4551B9760e74c0545a9bCD90bdc41E5);
         proxyAdmin.upgrade(proxy, address(newLisUSD));
         vm.stopPrank();
 
         lisUSD = LisUSD(0x0782b6d8c4551B9760e74c0545a9bCD90bdc41E5);
+
+        vm.prank(lisUSD.DEFAULT_ADMIN());
+        lisUSD.rely(minter, 1);
     }
 
     function test_setUp() public {
         deal(address(lisUSD), user0, 0);
 
-        // HayJoin
-        vm.startPrank(0x4C798F81de7736620Cd8e6510158b1fE758e22F7);
+        vm.startPrank(minter);
         lisUSD.mint(user0, 100 ether);
         vm.stopPrank();
 
         assertEq(100 ether, lisUSD.balanceOf(user0));
+
+        vm.startPrank(HAY_JOIN);
+        vm.expectRevert("LisUSD/not-authorized-minter");
+        lisUSD.mint(user0, 100 ether);
+        vm.stopPrank();
     }
 
     function test_rely_minter() public {
@@ -72,8 +72,7 @@ contract LisUSDAclTest is Test {
         vm.stopPrank();
         assertEq(100 ether, lisUSD.balanceOf(user1));
 
-        // HayJoin
-        vm.startPrank(0x4C798F81de7736620Cd8e6510158b1fE758e22F7);
+        vm.startPrank(HAY_JOIN);
         vm.expectRevert("LisUSD/not-authorized-admin");
         lisUSD.rely(newAdmin1, 1);
         vm.stopPrank();
@@ -82,7 +81,7 @@ contract LisUSDAclTest is Test {
     function test_deny_minter() public {
         test_rely_minter();
 
-        vm.startPrank(0x4C798F81de7736620Cd8e6510158b1fE758e22F7);
+        vm.startPrank(HAY_JOIN);
         vm.expectRevert("LisUSD/not-authorized-admin");
         lisUSD.deny(newAdmin0);
         vm.stopPrank();
