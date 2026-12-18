@@ -198,7 +198,10 @@ contract VaultManager is ReentrancyGuardUpgradeable, AccessControlUpgradeable, U
   function getTotalNetDepositAmount() public view returns (uint256) {
     uint256 amount = IERC20(token).balanceOf(address(this));
     for (uint256 i = 0; i < adapters.length; i++) {
-      amount += IAdapter(adapters[i].adapter).netDepositAmount();
+      // withdraw() only uses active adapters
+      if (adapters[i].active) {
+        amount += IAdapter(adapters[i].adapter).netDepositAmount();
+      }
     }
     return amount;
   }
@@ -220,7 +223,7 @@ contract VaultManager is ReentrancyGuardUpgradeable, AccessControlUpgradeable, U
   /**
    * @dev rebalance token to adapters, only bot can call this function
    */
-  function rebalance() external onlyRole(BOT) {
+  function rebalance() external nonReentrant onlyRole(BOT) {
     require(adapters.length > 0, "no adapter");
 
     for (uint256 i = 0; i < adapters.length; i++) {
@@ -238,16 +241,34 @@ contract VaultManager is ReentrancyGuardUpgradeable, AccessControlUpgradeable, U
   }
 
   /**
-   * @dev emergency withdraw token from adapters
+   * @dev emergency withdraw token from an adapter, together with the idle balance of this contract
+   *      The adapter is set inactive.
    * @param index adapter index
    */
-  function emergencyWithdraw(uint256 index) external onlyRole(DEFAULT_ADMIN_ROLE) {
+  function emergencyWithdraw(uint256 index) external nonReentrant onlyRole(DEFAULT_ADMIN_ROLE) {
     require(index < adapters.length, "index out of range");
-    uint256 amount = IAdapter(adapters[index].adapter).withdrawAll() + IERC20(token).balanceOf(address(this));
+    Adapter storage a = adapters[index];
+    if (a.active) {
+      a.active = false;
+      emit SetAdapter(a.adapter, false, a.point);
+    }
+
+    // withdrawAll() and the balance read are separate statements, so the amount does not depend on
+    // operand evaluation order
+    IAdapter(a.adapter).withdrawAll();
+    uint256 amount = IERC20(token).balanceOf(address(this));
 
     IERC20(token).safeTransfer(msg.sender, amount);
 
     emit EmergencyWithdraw(msg.sender, amount);
+  }
+
+  /**
+   * @dev set MANAGER as the admin of the BOT role
+   *      A separate function, because initialize() does not run again on a deployed proxy.
+   */
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   function _authorizeUpgrade(address newImplementation) internal override onlyRole(DEFAULT_ADMIN_ROLE) {}

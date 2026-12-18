@@ -143,4 +143,65 @@ contract LisUSDAclTest is Test {
         vm.stopPrank();
         assertEq(3, lisUSD.wards(address(2)));
     }
+
+    // ---------------------------------------------------------------- events, zero address, chain id, initializer
+
+    event Rely(address indexed guy, uint256 role);
+    event Deny(address indexed guy);
+
+    function test_rely_deny_emitEvents() public {
+        vm.startPrank(lisUSD.DEFAULT_ADMIN());
+
+        vm.expectEmit(true, false, false, true, address(lisUSD));
+        emit Rely(newAdmin0, 1);
+        lisUSD.rely(newAdmin0, 1);
+
+        vm.expectEmit(true, false, false, true, address(lisUSD));
+        emit Deny(newAdmin0);
+        lisUSD.deny(newAdmin0);
+
+        vm.stopPrank();
+    }
+
+    function test_rely_deny_zeroAddress() public {
+        vm.startPrank(lisUSD.DEFAULT_ADMIN());
+        vm.expectRevert("LisUSD/zero-address");
+        lisUSD.rely(address(0), 1);
+        vm.expectRevert("LisUSD/zero-address");
+        lisUSD.deny(address(0));
+        vm.stopPrank();
+    }
+
+    function test_updateDomainSeparator_chainId() public {
+        vm.prank(lisUSD.DEFAULT_ADMIN());
+        lisUSD.rely(manager0, 2);
+
+        bytes32 before = lisUSD.DOMAIN_SEPARATOR();
+        vm.startPrank(manager0);
+        vm.expectRevert("LisUSD/invalid-chain-id");
+        lisUSD.updateDomainSeparator(1);
+        assertEq(lisUSD.DOMAIN_SEPARATOR(), before, "separator unchanged");
+
+        lisUSD.updateDomainSeparator(block.chainid);
+        vm.stopPrank();
+        assertEq(
+            lisUSD.DOMAIN_SEPARATOR(),
+            keccak256(
+                abi.encode(
+                    keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                    keccak256(bytes(lisUSD.name())),
+                    keccak256(bytes(lisUSD.version())),
+                    block.chainid,
+                    address(lisUSD)
+                )
+            ),
+            "separator bound to this chain"
+        );
+    }
+
+    function test_implementation_cannotBeInitialized() public {
+        LisUSD impl = new LisUSD();
+        vm.expectRevert("Initializable: contract is already initialized");
+        impl.initialize(block.chainid, "lisUSD", 1 ether);
+    }
 }
