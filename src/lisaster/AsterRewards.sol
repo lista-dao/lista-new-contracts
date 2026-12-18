@@ -100,6 +100,12 @@ contract AsterRewards is
     }
   }
 
+  /* ROLE ADMIN */
+  /// @notice Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
+  }
+
   /* ONE-SHOT SETTER */
   function setDistributor(address d) external onlyRole(MANAGER) {
     require(distributor == address(0), "distributor already set");

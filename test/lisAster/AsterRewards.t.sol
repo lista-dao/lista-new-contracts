@@ -311,4 +311,40 @@ contract AsterRewardsTest is LisAsterBase {
     vm.prank(pauser);
     rewards.unpause();
   }
+
+  /* ---------------- setBotRoleAdmin ---------------- */
+
+  function test_setBotRoleAdmin_byAdmin() public {
+    bytes32 botRole = rewards.BOT();
+    assertEq(rewards.getRoleAdmin(botRole), rewards.DEFAULT_ADMIN_ROLE());
+
+    vm.prank(admin);
+    rewards.setBotRoleAdmin();
+    assertEq(rewards.getRoleAdmin(botRole), rewards.MANAGER());
+
+    // MANAGER can now revoke and grant BOT.
+    vm.startPrank(manager);
+    rewards.revokeRole(botRole, bot);
+    assertFalse(rewards.hasRole(botRole, bot));
+    rewards.grantRole(botRole, other);
+    assertTrue(rewards.hasRole(botRole, other));
+    vm.stopPrank();
+
+    // DEFAULT_ADMIN_ROLE no longer administers BOT.
+    bytes32 managerRole = rewards.MANAGER();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, admin, managerRole)
+    );
+    vm.prank(admin);
+    rewards.grantRole(botRole, bot);
+  }
+
+  function test_setBotRoleAdmin_onlyAdmin() public {
+    bytes32 adminRole = rewards.DEFAULT_ADMIN_ROLE();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, manager, adminRole)
+    );
+    vm.prank(manager);
+    rewards.setBotRoleAdmin();
+  }
 }

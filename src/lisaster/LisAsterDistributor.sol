@@ -126,6 +126,12 @@ contract LisAsterDistributor is
     waitingPeriod = p.waitingPeriod;
   }
 
+  /* ROLE ADMIN */
+  /// @notice Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
+  }
+
   /* RECORD INFLOW */
   /// @notice Pulls `amount` ASTER from Rewards via transferFrom and bumps `totalNotified`.
   /// @dev Rewards must `forceApprove(distributor, amount)` before this call.
@@ -141,7 +147,10 @@ contract LisAsterDistributor is
   /// @notice Stage a candidate root. BOT-only. Validates the candidate at stage time so that
   ///         a later `acceptMerkleRoot` only has to enforce the time lock. Re-staging
   ///         overwrites any prior pending root and resets the wait clock.
-  function setPendingMerkleRoot(bytes32 root, uint256 newTotalAllocated) external override onlyRole(BOT) {
+  function setPendingMerkleRoot(
+    bytes32 root,
+    uint256 newTotalAllocated
+  ) external override onlyRole(BOT) whenNotPaused {
     require(root != bytes32(0), "zero root");
     require(newTotalAllocated >= totalAllocated, "allocated decrease");
     require(newTotalAllocated <= totalNotified, "exceeds notified");
@@ -154,7 +163,7 @@ contract LisAsterDistributor is
   /// @notice Promote the staged pending root to live. BOT-only, callable once
   ///         `block.timestamp >= lastSetTime + waitingPeriod`. The time-lock gives MANAGER
   ///         a window to `revokePendingMerkleRoot` if the staged root looks wrong.
-  function acceptMerkleRoot() external override onlyRole(BOT) {
+  function acceptMerkleRoot() external override onlyRole(BOT) whenNotPaused {
     bytes32 root = pendingMerkleRoot;
     require(root != bytes32(0), "no pending root");
     require(block.timestamp >= lastSetTime + waitingPeriod, "waiting period");
