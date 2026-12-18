@@ -2,6 +2,7 @@
 pragma solidity ^0.8.10;
 
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import "@openzeppelin/contracts/utils/math/Math.sol";
 import "@openzeppelin/contracts-upgradeable/security/PausableUpgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
@@ -82,9 +83,11 @@ contract PSM is AccessControlUpgradeable, PausableUpgradeable, UUPSUpgradeable {
     require(_token != address(0), "token cannot be zero address");
     require(_feeReceiver != address(0), "feeReceiver cannot be zero address");
     require(_lisUSD != address(0), "lisUSD cannot be zero address");
-    require(_sellFee <= FEE_PRECISION, "sellFee must be less or equal than FEE_PRECISION");
-    require(_buyFee <= FEE_PRECISION, "buyFee must be less or equal than FEE_PRECISION");
+    require(_sellFee < FEE_PRECISION, "sellFee must be less than FEE_PRECISION");
+    require(_buyFee < FEE_PRECISION, "buyFee must be less than FEE_PRECISION");
     require(_dailyLimit >= _minBuy, "dailyLimit must be greater or equal than minBuy");
+    // buy and sell convert 1:1 without scaling, so the token needs 18 decimals like lisUSD
+    require(IERC20Metadata(_token).decimals() == 18, "token decimals must be 18");
 
     __AccessControl_init();
     __Pausable_init();
@@ -156,11 +159,12 @@ contract PSM is AccessControlUpgradeable, PausableUpgradeable, UUPSUpgradeable {
     uint256 fee = Math.mulDiv(amount, buyFee, FEE_PRECISION);
     uint256 realAmount = amount - fee;
 
+    // no fee is recorded when nothing is paid out
+    require(realAmount > 0, "real amount cannot be zero");
+
     // transfer lisUSD from user and withdraw token from vault manager
-    if (realAmount > 0) {
-      IERC20(lisUSD).safeTransferFrom(msg.sender, address(this), amount);
-      IVaultManager(vaultManager).withdraw(msg.sender, realAmount);
-    }
+    IERC20(lisUSD).safeTransferFrom(msg.sender, address(this), amount);
+    IVaultManager(vaultManager).withdraw(msg.sender, realAmount);
 
     // transfer fee to fee receiver
     if (fee > 0) {
@@ -219,7 +223,7 @@ contract PSM is AccessControlUpgradeable, PausableUpgradeable, UUPSUpgradeable {
    * @param _buyFee buy fee
    */
   function setBuyFee(uint256 _buyFee) external onlyRole(MANAGER) {
-    require(_buyFee <= FEE_PRECISION, "buyFee must be less or equal than FEE_PRECISION");
+    require(_buyFee < FEE_PRECISION, "buyFee must be less than FEE_PRECISION");
     buyFee = _buyFee;
     emit SetBuyFee(_buyFee);
   }
@@ -229,7 +233,7 @@ contract PSM is AccessControlUpgradeable, PausableUpgradeable, UUPSUpgradeable {
    * @param _sellFee sell fee
    */
   function setSellFee(uint256 _sellFee) external onlyRole(MANAGER) {
-    require(_sellFee <= FEE_PRECISION, "sellFee must be less or equal than FEE_PRECISION");
+    require(_sellFee < FEE_PRECISION, "sellFee must be less than FEE_PRECISION");
     sellFee = _sellFee;
     emit SetSellFee(_sellFee);
   }
@@ -288,7 +292,9 @@ contract PSM is AccessControlUpgradeable, PausableUpgradeable, UUPSUpgradeable {
    * @return total sell limit
    */
   function getTotalSellLimit() public view returns (uint256) {
-    return IERC20(lisUSD).balanceOf(address(this)) - fees;
+    uint256 balance = IERC20(lisUSD).balanceOf(address(this));
+    // 0 when fees exceed the balance
+    return balance > fees ? balance - fees : 0;
   }
 
   /**

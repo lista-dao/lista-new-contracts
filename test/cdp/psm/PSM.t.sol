@@ -13,6 +13,8 @@ import "@openzeppelin/contracts/utils/math/Math.sol";
 import "@openzeppelin/contracts-upgradeable/utils/StringsUpgradeable.sol";
 
 contract PSMTest is Test {
+  using stdStorage for StdStorage;
+
   PSM psm;
   VaultManager vaultManager;
   VenusAdapter venusAdapter;
@@ -241,7 +243,7 @@ contract PSMTest is Test {
       )
     );
 
-    vm.expectRevert("sellFee must be less or equal than FEE_PRECISION");
+    vm.expectRevert("sellFee must be less than FEE_PRECISION");
     new ERC1967Proxy(
       address(psmImpl),
       abi.encodeWithSelector(
@@ -260,7 +262,7 @@ contract PSMTest is Test {
       )
     );
 
-    vm.expectRevert("buyFee must be less or equal than FEE_PRECISION");
+    vm.expectRevert("buyFee must be less than FEE_PRECISION");
     new ERC1967Proxy(
       address(psmImpl),
       abi.encodeWithSelector(
@@ -337,8 +339,11 @@ contract PSMTest is Test {
     vm.stopPrank();
 
     vm.startPrank(admin);
-    vm.expectRevert("buyFee must be less or equal than FEE_PRECISION");
+    vm.expectRevert("buyFee must be less than FEE_PRECISION");
     psm.setBuyFee(10001);
+    // FEE_PRECISION itself is out of range
+    vm.expectRevert("buyFee must be less than FEE_PRECISION");
+    psm.setBuyFee(10000);
 
     psm.setBuyFee(100);
     vm.stopPrank();
@@ -360,8 +365,11 @@ contract PSMTest is Test {
     vm.stopPrank();
 
     vm.startPrank(admin);
-    vm.expectRevert("sellFee must be less or equal than FEE_PRECISION");
+    vm.expectRevert("sellFee must be less than FEE_PRECISION");
     psm.setSellFee(10001);
+    // FEE_PRECISION itself is out of range
+    vm.expectRevert("sellFee must be less than FEE_PRECISION");
+    psm.setSellFee(10000);
     psm.setSellFee(100);
     vm.stopPrank();
 
@@ -488,6 +496,60 @@ contract PSMTest is Test {
     assertEq(IERC20(lisUSD).balanceOf(admin), feeReceiverLisUSDBalance + 2 ether, "0 feeReceiver lisUSD balance error");
     vm.stopPrank();
   }
+
+  // ---------------------------------------------------------------- fee bounds, zero payout, sell limit, token decimals
+
+  // buy() reverts when the amount paid out is zero, and fees stay unchanged
+  function test_buy_zeroRealAmount() public {
+    vm.prank(admin);
+    psm.setMinBuy(0);
+
+    uint256 feesBefore = psm.fees();
+    vm.startPrank(user1);
+    IERC20(lisUSD).approve(address(psm), MAX_UINT);
+    vm.expectRevert("real amount cannot be zero");
+    psm.buy(0);
+    vm.stopPrank();
+    assertEq(psm.fees(), feesBefore, "fees unchanged");
+  }
+
+  // with fees above the lisUSD balance, getTotalSellLimit() returns 0 and sell() reverts with "exceed sell limit"
+  function test_getTotalSellLimit_saturates() public {
+    uint256 balance = IERC20(lisUSD).balanceOf(address(psm));
+    stdstore.target(address(psm)).sig("fees()").checked_write(balance + 1);
+
+    assertEq(psm.getTotalSellLimit(), 0, "sell limit is zero");
+
+    usdcToken.mint(user1, 1000 ether);
+    vm.startPrank(user1);
+    IERC20(USDC).approve(address(psm), MAX_UINT);
+    vm.expectRevert("exceed sell limit");
+    psm.sell(100 ether);
+    vm.stopPrank();
+  }
+
+  function test_initialize_tokenDecimals() public {
+    MockERC20PSM6 usdc6 = new MockERC20PSM6();
+    PSM psmImpl = new PSM();
+    vm.expectRevert("token decimals must be 18");
+    new ERC1967Proxy(
+      address(psmImpl),
+      abi.encodeWithSelector(
+        psmImpl.initialize.selector,
+        admin,
+        admin,
+        admin,
+        address(usdc6),
+        admin,
+        lisUSD,
+        0,
+        500,
+        1e18 * 1e7,
+        1e18,
+        1e18
+      )
+    );
+  }
 }
 
 contract MockERC20PSM is ERC20 {
@@ -545,5 +607,11 @@ contract MockVBep20PSM is ERC20("Mock vToken", "mvToken"), IVBep20Delegate {
 
   function balanceOfUnderlying(address owner) external view override returns (uint256) {
     return Math.mulDiv(balanceOf(owner), exchangeRate, 1e18);
+  }
+}
+
+contract MockERC20PSM6 is ERC20("Mock USDC 6", "mUSDC6") {
+  function decimals() public pure override returns (uint8) {
+    return 6;
   }
 }
