@@ -166,6 +166,24 @@ contract AsterVaultTest is LisAsterBase {
     vault.pause();
   }
 
+  function test_unpause_byManager() public {
+    vm.prank(pauser);
+    vault.pause();
+    vm.prank(manager);
+    vault.unpause();
+    assertFalse(vault.paused());
+  }
+
+  function test_unpause_revertsForPauser() public {
+    vm.prank(pauser);
+    vault.pause();
+    bytes32 role = vault.MANAGER();
+    vm.expectRevert(abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, pauser, role));
+    vm.prank(pauser);
+    vault.unpause();
+    assertTrue(vault.paused());
+  }
+
   function test_initialize_revertsZeroMinDeposit() public {
     AsterVault fresh = AsterVault(address(new ERC1967Proxy(address(new AsterVault()), "")));
     vm.expectRevert(bytes("minDeposit is zero"));

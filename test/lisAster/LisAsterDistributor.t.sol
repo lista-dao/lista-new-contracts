@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import { LisAsterBase } from "./LisAsterBase.t.sol";
 import { IAccessControl } from "@openzeppelin/contracts/access/IAccessControl.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import { PausableUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import { LisAsterDistributor } from "../../src/lisaster/LisAsterDistributor.sol";
 
 contract LisAsterDistributorTest is LisAsterBase {
@@ -493,5 +494,83 @@ contract LisAsterDistributorTest is LisAsterBase {
     vm.expectRevert(abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, other, role));
     vm.prank(other);
     distributor.pause();
+  }
+
+  function test_setPendingMerkleRoot_revertsWhenPaused() public {
+    _injectNotified(1 ether);
+    vm.prank(pauser);
+    distributor.pause();
+    vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
+    vm.prank(bot);
+    distributor.setPendingMerkleRoot(bytes32(uint256(1)), 1 ether);
+  }
+
+  function test_acceptMerkleRoot_revertsWhenPaused() public {
+    _injectNotified(1 ether);
+    vm.prank(bot);
+    distributor.setPendingMerkleRoot(bytes32(uint256(1)), 1 ether);
+    vm.warp(block.timestamp + distributor.waitingPeriod());
+    vm.prank(pauser);
+    distributor.pause();
+
+    vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
+    vm.prank(bot);
+    distributor.acceptMerkleRoot();
+    assertEq(distributor.merkleRoot(), bytes32(0));
+
+    // After unpause the same pending root can be accepted.
+    vm.prank(manager);
+    distributor.unpause();
+    vm.prank(bot);
+    distributor.acceptMerkleRoot();
+    assertEq(distributor.merkleRoot(), bytes32(uint256(1)));
+  }
+
+  function test_revokePendingMerkleRoot_whenPaused() public {
+    _injectNotified(1 ether);
+    vm.prank(bot);
+    distributor.setPendingMerkleRoot(bytes32(uint256(1)), 1 ether);
+    vm.prank(pauser);
+    distributor.pause();
+
+    vm.prank(manager);
+    distributor.revokePendingMerkleRoot();
+    assertEq(distributor.pendingMerkleRoot(), bytes32(0));
+  }
+
+  /* ---------------- setBotRoleAdmin ---------------- */
+
+  function test_setBotRoleAdmin_byAdmin() public {
+    bytes32 botRole = distributor.BOT();
+    assertEq(distributor.getRoleAdmin(botRole), distributor.DEFAULT_ADMIN_ROLE());
+
+    vm.prank(admin);
+    distributor.setBotRoleAdmin();
+    assertEq(distributor.getRoleAdmin(botRole), distributor.MANAGER());
+
+    // MANAGER can now revoke and grant BOT.
+    vm.startPrank(manager);
+    distributor.revokeRole(botRole, bot);
+    assertFalse(distributor.hasRole(botRole, bot));
+    distributor.grantRole(botRole, other);
+    assertTrue(distributor.hasRole(botRole, other));
+    vm.stopPrank();
+
+    // DEFAULT_ADMIN_ROLE no longer administers BOT.
+    bytes32 managerRole = distributor.MANAGER();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, admin, managerRole)
+    );
+    vm.prank(admin);
+    distributor.grantRole(botRole, bot);
+  }
+
+  function test_setBotRoleAdmin_onlyAdmin() public {
+    bytes32 adminRole = distributor.DEFAULT_ADMIN_ROLE();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, manager, adminRole)
+    );
+    vm.prank(manager);
+    distributor.setBotRoleAdmin();
   }
 }

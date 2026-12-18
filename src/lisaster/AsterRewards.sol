@@ -100,6 +100,12 @@ contract AsterRewards is
     }
   }
 
+  /* ROLE ADMIN */
+  /// @notice Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
+  }
+
   /* ONE-SHOT SETTER */
   function setDistributor(address d) external onlyRole(MANAGER) {
     require(distributor == address(0), "distributor already set");
@@ -230,12 +236,12 @@ contract AsterRewards is
   }
 
   /* ADMIN */
-  /// @notice PAUSER can fast-trip the contract in an incident;
-  ///         resuming requires the MANAGER multisig to deliberate.
+  /// @notice Pauses the contract. Callable by PAUSER.
   function pause() external onlyRole(PAUSER) {
     _pause();
   }
 
+  /// @notice Unpauses the contract. Callable by MANAGER.
   function unpause() external onlyRole(MANAGER) {
     _unpause();
   }
