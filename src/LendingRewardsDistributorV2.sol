@@ -95,6 +95,8 @@ contract LendingRewardsDistributorV2 is
     _grantRole(MANAGER, _manager);
     _grantRole(BOT, _bot);
     _grantRole(PAUSER, _pauser);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /**
@@ -219,6 +221,11 @@ contract LendingRewardsDistributorV2 is
     IERC20(token).safeTransfer(msg.sender, _amount);
 
     emit EmergencyWithdrawal(msg.sender, token, _amount);
+  }
+
+  /// @dev Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /// @dev pause the contract

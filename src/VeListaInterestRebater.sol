@@ -81,6 +81,8 @@ contract VeListaInterestRebater is AccessControlEnumerableUpgradeable, PausableU
     _grantRole(MANAGER, _manager);
     _grantRole(BOT, _bot);
     _grantRole(PAUSER, _pauser);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /**
@@ -156,6 +158,11 @@ contract VeListaInterestRebater is AccessControlEnumerableUpgradeable, PausableU
     IERC20(lisUSD).safeTransfer(msg.sender, _amount);
 
     emit EmergencyWithdrawal(msg.sender, _amount);
+  }
+
+  /// @dev Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /// @dev pause the contract

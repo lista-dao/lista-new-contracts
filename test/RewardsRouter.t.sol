@@ -4,6 +4,8 @@ pragma solidity ^0.8.10;
 import "forge-std/Test.sol";
 import "forge-std/console.sol";
 import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import { IAccessControl } from "@openzeppelin/contracts/access/IAccessControl.sol";
+import { PausableUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 
 import { ILendingRewardsDistributorV2 } from "../src/interface/ILendingRewardsDistributorV2.sol";
 import { MockERC20 } from "../src/mock/MockERC20.sol";
@@ -41,6 +43,9 @@ contract RewardsRouterTest is Test {
     );
 
     router = RewardsRouter(address(proxy_));
+
+    vm.mockCall(distributor1, abi.encodeWithSelector(PausableUpgradeable.paused.selector), abi.encode(false));
+    vm.mockCall(distributor2, abi.encodeWithSelector(PausableUpgradeable.paused.selector), abi.encode(false));
     assertTrue(router.distributors(distributor1));
     assertTrue(router.distributors(distributor2));
 
@@ -151,5 +156,71 @@ contract RewardsRouterTest is Test {
 
     assertEq(99 ether, lista.balanceOf(address(manager)));
     assertEq(0, lista.balanceOf(address(router)));
+  }
+
+  function test_transferRewards_revertsWhenDistributorPaused() public {
+    deal(address(lista), address(router), 100 ether);
+    vm.mockCall(
+      distributor1,
+      abi.encodeWithSelector(ILendingRewardsDistributorV2.tokens.selector, address(lista)),
+      abi.encode(true)
+    );
+    vm.mockCall(distributor1, abi.encodeWithSelector(PausableUpgradeable.paused.selector), abi.encode(true));
+
+    vm.expectRevert("Distributor is paused");
+    vm.prank(bot);
+    router.transferRewards(address(lista), distributor1, 100 ether);
+
+    address[] memory tokens = new address[](1);
+    address[] memory distributors = new address[](1);
+    uint256[] memory amounts = new uint256[](1);
+    (tokens[0], distributors[0], amounts[0]) = (address(lista), distributor1, 100 ether);
+    vm.expectRevert("Distributor is paused");
+    vm.prank(bot);
+    router.batchTransferRewards(tokens, distributors, amounts);
+
+    assertEq(lista.balanceOf(address(router)), 100 ether);
+  }
+
+  function test_setBotRoleAdmin_byAdmin() public {
+    bytes32 botRole = router.BOT();
+    // initialize() already sets MANAGER as the BOT admin
+    assertEq(router.getRoleAdmin(botRole), router.MANAGER());
+
+    // put the proxy back into the state of one initialized before that change:
+    // clear RoleData.adminRole of BOT in the AccessControl namespaced storage
+    bytes32 accessControlSlot = 0x02dd7bc7dec4dceedda775e58dd541e08a116c6c53815c0bd028192f7b626800;
+    vm.store(address(router), bytes32(uint256(keccak256(abi.encode(botRole, accessControlSlot))) + 1), bytes32(0));
+    assertEq(router.getRoleAdmin(botRole), router.DEFAULT_ADMIN_ROLE());
+
+    vm.prank(admin);
+    router.setBotRoleAdmin();
+    assertEq(router.getRoleAdmin(botRole), router.MANAGER());
+
+    // MANAGER can now revoke and grant BOT.
+    address newBot = makeAddr("newBot");
+    vm.startPrank(manager);
+    router.revokeRole(botRole, bot);
+    assertFalse(router.hasRole(botRole, bot));
+    router.grantRole(botRole, newBot);
+    assertTrue(router.hasRole(botRole, newBot));
+    vm.stopPrank();
+
+    // DEFAULT_ADMIN_ROLE no longer administers BOT.
+    bytes32 managerRole = router.MANAGER();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, admin, managerRole)
+    );
+    vm.prank(admin);
+    router.grantRole(botRole, bot);
+  }
+
+  function test_setBotRoleAdmin_onlyAdmin() public {
+    bytes32 adminRole = router.DEFAULT_ADMIN_ROLE();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, manager, adminRole)
+    );
+    vm.prank(manager);
+    router.setBotRoleAdmin();
   }
 }

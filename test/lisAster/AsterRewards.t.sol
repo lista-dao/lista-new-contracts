@@ -316,6 +316,13 @@ contract AsterRewardsTest is LisAsterBase {
 
   function test_setBotRoleAdmin_byAdmin() public {
     bytes32 botRole = rewards.BOT();
+    // initialize() already sets MANAGER as the BOT admin
+    assertEq(rewards.getRoleAdmin(botRole), rewards.MANAGER());
+
+    // put the proxy back into the state of one initialized before that change:
+    // clear RoleData.adminRole of BOT in the AccessControl namespaced storage
+    bytes32 accessControlSlot = 0x02dd7bc7dec4dceedda775e58dd541e08a116c6c53815c0bd028192f7b626800;
+    vm.store(address(rewards), bytes32(uint256(keccak256(abi.encode(botRole, accessControlSlot))) + 1), bytes32(0));
     assertEq(rewards.getRoleAdmin(botRole), rewards.DEFAULT_ADMIN_ROLE());
 
     vm.prank(admin);

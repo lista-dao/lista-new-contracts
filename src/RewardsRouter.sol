@@ -66,6 +66,8 @@ contract RewardsRouter is AccessControlEnumerableUpgradeable, PausableUpgradeabl
     _grantRole(MANAGER, _manager);
     _grantRole(BOT, _bot);
     _grantRole(PAUSER, _pauser);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /**
@@ -78,6 +80,7 @@ contract RewardsRouter is AccessControlEnumerableUpgradeable, PausableUpgradeabl
     require(_distributor != address(0) && distributors[_distributor], "Invalid distributor address");
     require(_amount > 0, "Amount must be greater than zero");
     require(ILendingRewardsDistributorV2(_distributor).tokens(_token), "Token not supported by distributor");
+    require(!PausableUpgradeable(_distributor).paused(), "Distributor is paused");
 
     IERC20(_token).safeTransfer(_distributor, _amount);
 
@@ -127,6 +130,11 @@ contract RewardsRouter is AccessControlEnumerableUpgradeable, PausableUpgradeabl
     IERC20(token).safeTransfer(msg.sender, _amount);
 
     emit EmergencyWithdrawal(msg.sender, token, _amount);
+  }
+
+  /// @dev Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /// @dev pause the contract

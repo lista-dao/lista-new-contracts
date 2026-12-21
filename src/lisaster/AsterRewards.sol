@@ -85,6 +85,8 @@ contract AsterRewards is
     _grantRole(PAUSER, pauser);
     _grantRole(MANAGER, manager);
     _grantRole(BOT, bot);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
 
     asterToken = asterToken_;
   }

@@ -117,6 +117,8 @@ contract LisAsterDistributor is
     _grantRole(MANAGER, p.manager);
     _grantRole(BOT, p.bot);
     _grantRole(PAUSER, p.pauser);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
 
     asterToken = p.asterToken;
     lisAster = p.lisAster;
