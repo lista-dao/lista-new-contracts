@@ -36,26 +36,11 @@ contract LisUSD is Initializable, IERC20MetadataUpgradeable {
 
     // --- Auth ---
     mapping (address => uint) public wards;
-    // wards has no on-chain enumeration; Rely and Deny record each change
-    event Rely(address indexed guy, uint256 role);
-    event Deny(address indexed guy);
-
-    /// @custom:oz-upgrades-unsafe-allow constructor
-    constructor() {
-        _disableInitializers();
-    }
-
     function rely(address guy, uint role) external onlyAdmin {
-        require(guy != address(0), "LisUSD/zero-address");
         require(role > 0 && role <= uint(type(Role).max), "LisUSD/invalid-role");
         wards[guy] = role;
-        emit Rely(guy, role);
     }
-    function deny(address guy) external onlyAdmin {
-        require(guy != address(0), "LisUSD/zero-address");
-        wards[guy] = 0;
-        emit Deny(guy);
-    }
+    function deny(address guy) external onlyAdmin { wards[guy] = 0; }
 
     modifier onlyMinter() {
         require(wards[msg.sender] == uint(Role.MINTER), "LisUSD/not-authorized-minter");
@@ -221,9 +206,7 @@ contract LisUSD is Initializable, IERC20MetadataUpgradeable {
         emit SupplyCapSet(oldCap, supplyCap);
     }
 
-    // chainId_ stays in the signature for ABI compatibility and must equal block.chainid
     function updateDomainSeparator(uint256 chainId_) external onlyManager {
-        require(chainId_ == block.chainid, "LisUSD/invalid-chain-id");
         DOMAIN_SEPARATOR = keccak256(abi.encode(
             keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
             keccak256(bytes(name)),
