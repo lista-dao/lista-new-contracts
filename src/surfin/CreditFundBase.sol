@@ -141,6 +141,8 @@ abstract contract CreditFundBase is
     _grantRole(MANAGER, _manager);
     _grantRole(PAUSER, _pauser);
     _grantRole(BOT, _bot);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
 
     asset = _asset;
     adapter = _adapter;
@@ -301,6 +303,11 @@ abstract contract CreditFundBase is
     require(_inAdapterSlot(_adapter), "adapter slot mismatch");
     adapter = _adapter;
     emit SetAdapter(_adapter);
+  }
+
+  /// @dev Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   function pause() external onlyRole(PAUSER) {

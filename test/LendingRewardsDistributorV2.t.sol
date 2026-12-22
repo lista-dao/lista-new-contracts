@@ -169,6 +169,22 @@ contract LendingRewardsDistributorV2Test is Test {
 
     vm.expectRevert("Invalid waiting period");
     distributor.changeWaitingPeriod(7 hours);
+
+    distributor.changeWaitingPeriod(7 days); // upper bound, success
+    assertEq(7 days, distributor.waitingPeriod());
+
+    vm.expectRevert("Invalid waiting period");
+    distributor.changeWaitingPeriod(7 days + 1);
+    vm.stopPrank();
+  }
+
+  function test_changeWaitingPeriod_whenPaused() public {
+    vm.prank(pauser);
+    distributor.pause();
+
+    vm.prank(manager);
+    distributor.changeWaitingPeriod(2 days);
+    assertEq(2 days, distributor.waitingPeriod());
   }
 
   function test_setBotRoleAdmin_byAdmin() public {

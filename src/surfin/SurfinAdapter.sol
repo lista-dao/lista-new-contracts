@@ -109,6 +109,8 @@ contract SurfinAdapter is AccessControlEnumerableUpgradeable, PausableUpgradeabl
     _grantRole(MANAGER, _manager);
     _grantRole(PAUSER, _pauser);
     _grantRole(BOT, _bot);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
 
     flexPool = _flexPool;
     lockedPool = _lockedPool;
@@ -375,6 +377,11 @@ contract SurfinAdapter is AccessControlEnumerableUpgradeable, PausableUpgradeabl
    */
   function instantWithdrawable() external view returns (uint256) {
     return _availableForWithdraw();
+  }
+
+  /// @dev Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /* MANAGER FUNCTIONS */
