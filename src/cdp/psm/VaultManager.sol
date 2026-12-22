@@ -56,6 +56,8 @@ contract VaultManager is ReentrancyGuardUpgradeable, AccessControlUpgradeable, U
 
     _setupRole(DEFAULT_ADMIN_ROLE, _admin);
     _setupRole(MANAGER, _manager);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
 
     psm = _psm;
     token = _token;
@@ -265,7 +267,8 @@ contract VaultManager is ReentrancyGuardUpgradeable, AccessControlUpgradeable, U
 
   /**
    * @dev set MANAGER as the admin of the BOT role
-   *      A separate function, because initialize() does not run again on a deployed proxy.
+   *      initialize() sets the same admin. This function is for a proxy deployed before that,
+   *      because initialize() does not run again.
    */
   function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
     _setRoleAdmin(BOT, MANAGER);

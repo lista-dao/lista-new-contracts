@@ -110,6 +110,8 @@ contract LisUSDPoolSet is AccessControlUpgradeable, ReentrancyGuardUpgradeable, 
     _setupRole(MANAGER, _manager);
     _setupRole(PAUSER, _pauser);
     _setupRole(BOT, _bot);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
 
     lisUSD = _lisUSD;
 
@@ -316,7 +318,8 @@ contract LisUSDPoolSet is AccessControlUpgradeable, ReentrancyGuardUpgradeable, 
 
   /**
    * @dev set MANAGER as the admin of the BOT role
-   *      A separate function, because initialize() does not run again on a deployed proxy.
+   *      initialize() sets the same admin. This function is for a proxy deployed before that,
+   *      because initialize() does not run again.
    */
   function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
     _setRoleAdmin(BOT, MANAGER);

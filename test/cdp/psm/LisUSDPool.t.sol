@@ -422,6 +422,13 @@ contract LisUSDPoolTest is Test {
     bytes32 BOT = lisUSDPool.BOT();
     bytes32 MANAGER = lisUSDPool.MANAGER();
 
+    // initialize() already sets MANAGER as the BOT admin
+    assertEq(lisUSDPool.getRoleAdmin(BOT), MANAGER, "BOT admin after initialize");
+
+    // put the proxy back into the state of one initialized before that change
+    stdstore.target(address(lisUSDPool)).sig("getRoleAdmin(bytes32)").with_key(BOT).checked_write(bytes32(0));
+    assertEq(lisUSDPool.getRoleAdmin(BOT), bytes32(0), "BOT admin reset");
+
     vm.startPrank(admin);
     lisUSDPool.grantRole(MANAGER, manager);
     lisUSDPool.grantRole(BOT, bot);
