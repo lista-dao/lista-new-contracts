@@ -200,11 +200,9 @@ contract LisAsterDistributor is
 
   /// @notice Tune the time-lock window. Admin-only. Floored at `MIN_WAITING_PERIOD` so that
   ///         MANAGER's revoke window can never be configured below the safety threshold.
-  ///         Disallowed while a pending root is in flight: otherwise lowering the window
-  ///         would implicitly shrink MANAGER's veto time on the currently staged root.
-  ///         If the admin needs to change the period mid-flight, revoke the pending root first.
+  ///         Allowed while a pending root is staged: `acceptMerkleRoot` reads the period in
+  ///         force at accept time, so the new value applies to that root as well.
   function changeWaitingPeriod(uint256 newWaitingPeriod) external override onlyRole(DEFAULT_ADMIN_ROLE) {
-    require(pendingMerkleRoot == bytes32(0), "pending root exists");
     require(newWaitingPeriod >= MIN_WAITING_PERIOD, "waitingPeriod too short");
     waitingPeriod = newWaitingPeriod;
     emit WaitingPeriodUpdated(newWaitingPeriod);

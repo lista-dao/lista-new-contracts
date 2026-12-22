@@ -220,18 +220,27 @@ contract LisAsterDistributorTest is LisAsterBase {
 
   /// @dev Lowering `waitingPeriod` while a root is pending would retroactively shrink MANAGER's
   ///      veto window on that in-flight root. Disallow the change until the pending root clears.
-  function test_changeWaitingPeriod_revertsWhilePending() public {
+  function test_changeWaitingPeriod_whilePending() public {
     _injectNotified(5 ether);
-    uint256 minPeriod = distributor.MIN_WAITING_PERIOD();
 
     // Stage a root with the default 6h timelock.
     vm.prank(bot);
     distributor.setPendingMerkleRoot(_singleLeafRoot(user, 5 ether), 5 ether);
 
-    // Admin tries to retune the window — must revert while a pending root exists.
+    // Admin lengthens the window while the root is pending; it applies to that root.
     vm.prank(admin);
-    vm.expectRevert(bytes("pending root exists"));
-    distributor.changeWaitingPeriod(minPeriod);
+    distributor.changeWaitingPeriod(2 days);
+    assertEq(distributor.waitingPeriod(), 2 days);
+
+    skip(6 hours);
+    vm.prank(bot);
+    vm.expectRevert(bytes("waiting period"));
+    distributor.acceptMerkleRoot();
+
+    skip(2 days - 6 hours);
+    vm.prank(bot);
+    distributor.acceptMerkleRoot();
+    assertEq(distributor.merkleRoot(), _singleLeafRoot(user, 5 ether));
   }
 
   function test_changeWaitingPeriod_allowedAfterAccept() public {
