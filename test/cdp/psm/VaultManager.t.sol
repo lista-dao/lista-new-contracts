@@ -12,6 +12,8 @@ import "@openzeppelin/contracts/utils/math/Math.sol";
 import "@openzeppelin/contracts-upgradeable/utils/StringsUpgradeable.sol";
 
 contract VaultManagerTest is Test {
+  using stdStorage for StdStorage;
+
   VaultManager vaultManager;
   VenusAdapter venusAdapter;
   MockERC20VM usdc;
@@ -274,6 +276,96 @@ contract VaultManagerTest is Test {
 
     vm.stopPrank();
     return adapter;
+  }
+
+  // ---------------------------------------------------------------- emergencyWithdraw, net deposit amount, BOT role admin
+
+  function _depositToAdapter(uint256 amount) private {
+    vm.prank(admin);
+    vaultManager.addAdapter(address(venusAdapter), 100);
+
+    usdc.mint(user1, amount);
+    vm.startPrank(user1); // user1 is the PSM in this setup
+    usdc.approve(address(vaultManager), MAX_UINT);
+    vaultManager.deposit(amount);
+    vm.stopPrank();
+  }
+
+  // the admin receives the adapter's funds plus the idle balance, and the adapter is set inactive
+  function test_emergencyWithdraw_amountAndDeactivation() public {
+    _depositToAdapter(100 ether);
+    usdc.mint(address(vaultManager), 50 ether); // idle balance held by the vault manager
+
+    vm.prank(admin);
+    vaultManager.emergencyWithdraw(0);
+
+    uint256 received = usdc.balanceOf(admin);
+    assertTrue(received <= 150 ether && received >= 150 ether - 1e9, "admin gets adapter funds + idle balance");
+    assertEq(usdc.balanceOf(address(vaultManager)), 0, "vault manager balance is zero");
+
+    (, bool active, uint256 point) = vaultManager.adapters(0);
+    assertFalse(active, "adapter deactivated");
+    assertEq(point, 100, "point kept");
+    assertEq(vaultManager.getTotalPoint(), 0, "no active point");
+
+    // a later deposit stays in the vault manager
+    usdc.mint(user1, 10 ether);
+    vm.prank(user1);
+    vaultManager.deposit(10 ether);
+    assertEq(usdc.balanceOf(address(vaultManager)), 10 ether, "deposit stays idle");
+    assertEq(venusAdapter.netDepositAmount(), 0, "adapter net deposit is zero");
+  }
+
+  // an inactive adapter is not counted by getTotalNetDepositAmount() and not used by withdraw()
+  function test_getTotalNetDepositAmount_skipsInactive() public {
+    _depositToAdapter(100 ether);
+    assertEq(vaultManager.getTotalNetDepositAmount(), 100 ether, "active adapter counted");
+
+    vm.prank(admin);
+    vaultManager.setAdapter(0, false, 100);
+    assertEq(vaultManager.getTotalNetDepositAmount(), 0, "inactive adapter not counted");
+
+    vm.prank(user1);
+    vm.expectRevert("not enough available balance");
+    vaultManager.withdraw(user1, 1 ether);
+
+    vm.prank(admin);
+    vaultManager.setAdapter(0, true, 100);
+    assertEq(vaultManager.getTotalNetDepositAmount(), 100 ether, "counted again once reactivated");
+  }
+
+  function test_setBotRoleAdmin() public {
+    address manager = address(0x3);
+    address bot = address(0x4);
+    bytes32 BOT = vaultManager.BOT();
+    bytes32 MANAGER = vaultManager.MANAGER();
+
+    // initialize() already sets MANAGER as the BOT admin
+    assertEq(vaultManager.getRoleAdmin(BOT), MANAGER, "BOT admin after initialize");
+
+    // put the proxy back into the state of one initialized before that change
+    stdstore.target(address(vaultManager)).sig("getRoleAdmin(bytes32)").with_key(BOT).checked_write(bytes32(0));
+    assertEq(vaultManager.getRoleAdmin(BOT), bytes32(0), "BOT admin reset");
+
+    vm.startPrank(admin);
+    vaultManager.grantRole(MANAGER, manager);
+    vaultManager.grantRole(BOT, bot);
+    vm.stopPrank();
+
+    vm.startPrank(manager);
+    vm.expectRevert();
+    vaultManager.revokeRole(BOT, bot);
+    vm.expectRevert();
+    vaultManager.setBotRoleAdmin();
+    vm.stopPrank();
+
+    vm.prank(admin);
+    vaultManager.setBotRoleAdmin();
+    assertEq(vaultManager.getRoleAdmin(BOT), MANAGER, "BOT admin is MANAGER");
+
+    vm.prank(manager);
+    vaultManager.revokeRole(BOT, bot);
+    assertFalse(vaultManager.hasRole(BOT, bot), "bot revoked by manager");
   }
 }
 

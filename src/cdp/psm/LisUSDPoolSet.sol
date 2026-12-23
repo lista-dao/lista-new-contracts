@@ -47,6 +47,10 @@ contract LisUSDPoolSet is AccessControlUpgradeable, ReentrancyGuardUpgradeable, 
   bytes32 public constant PAUSER = keccak256("PAUSER"); // pause role
   bytes32 public constant BOT = keccak256("BOT"); // bot role
   uint256 public constant RATE_SCALE = 10 ** 27;
+  // upper bound of maxDuty: ~100% APY, RATE_SCALE * 2 ** (1 / 365 days)
+  uint256 public constant MAX_DUTY_CEILING = 1000000021979553151239153027;
+  // upper bound of withdrawDelay
+  uint256 public constant MAX_WITHDRAW_DELAY = 7 days;
 
   event Withdraw(address account, uint256 amount);
   event Deposit(address account, uint256 amount);
@@ -94,7 +98,8 @@ contract LisUSDPoolSet is AccessControlUpgradeable, ReentrancyGuardUpgradeable, 
     require(_pauser != address(0), "pauser cannot be zero address");
     require(_bot != address(0), "bot cannot be zero address");
     require(_lisUSD != address(0), "lisUSD cannot be zero address");
-    require(_maxDuty > RATE_SCALE, "maxDuty cannot be zero");
+    require(_maxDuty > RATE_SCALE && _maxDuty <= MAX_DUTY_CEILING, "maxDuty out of range");
+    require(_withdrawDelay <= MAX_WITHDRAW_DELAY, "withdrawDelay too long");
 
     __AccessControl_init();
     __ReentrancyGuard_init();
@@ -105,6 +110,8 @@ contract LisUSDPoolSet is AccessControlUpgradeable, ReentrancyGuardUpgradeable, 
     _setupRole(MANAGER, _manager);
     _setupRole(PAUSER, _pauser);
     _setupRole(BOT, _bot);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
 
     lisUSD = _lisUSD;
 
@@ -273,8 +280,9 @@ contract LisUSDPoolSet is AccessControlUpgradeable, ReentrancyGuardUpgradeable, 
 
   // get rate between current time and last update time
   function getRate() public view returns (uint256) {
+    // duty is 0 only before initialize: return the stored rate, or RATE_SCALE when none is stored
     if (duty == 0) {
-      return RATE_SCALE;
+      return rate == 0 ? RATE_SCALE : rate;
     }
     if (lastUpdate == block.timestamp) {
       return rate;
@@ -283,11 +291,16 @@ contract LisUSDPoolSet is AccessControlUpgradeable, ReentrancyGuardUpgradeable, 
   }
 
   /**
-   * @dev set duty
-   * @param _duty duty
+   * @dev set duty, the per second rate multiplier; RATE_SCALE is 0% APY
+   *      Raising the duty requires totalAssets() <= the lisUSD balance of this contract.
+   *      Lowering it has no such requirement.
+   * @param _duty duty, within [RATE_SCALE, maxDuty]
    */
-  function setDuty(uint256 _duty) public update onlyRole(BOT) {
-    require(_duty <= maxDuty, "duty cannot exceed max duty");
+  function setDuty(uint256 _duty) public update whenNotPaused onlyRole(BOT) {
+    require(_duty >= RATE_SCALE && _duty <= maxDuty, "duty out of range");
+    if (_duty > duty) {
+      require(totalAssets() <= IERC20(lisUSD).balanceOf(address(this)), "pool underfunded");
+    }
 
     duty = _duty;
     emit SetDuty(_duty);
@@ -295,11 +308,21 @@ contract LisUSDPoolSet is AccessControlUpgradeable, ReentrancyGuardUpgradeable, 
 
   /**
    * @dev set max duty
-   * @param _maxDuty max duty
+   * @param _maxDuty max duty, within [max(RATE_SCALE, duty), MAX_DUTY_CEILING]
    */
-  function setMaxDuty(uint256 _maxDuty) external onlyRole(MANAGER) {
+  function setMaxDuty(uint256 _maxDuty) external update onlyRole(MANAGER) {
+    require(_maxDuty >= RATE_SCALE && _maxDuty >= duty && _maxDuty <= MAX_DUTY_CEILING, "maxDuty out of range");
     maxDuty = _maxDuty;
     emit SetMaxDuty(_maxDuty);
+  }
+
+  /**
+   * @dev set MANAGER as the admin of the BOT role
+   *      initialize() sets the same admin. This function is for a proxy deployed before that,
+   *      because initialize() does not run again.
+   */
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /**
@@ -430,6 +453,7 @@ contract LisUSDPoolSet is AccessControlUpgradeable, ReentrancyGuardUpgradeable, 
    * @param _withdrawDelay withdraw delay
    */
   function setWithdrawDelay(uint256 _withdrawDelay) external onlyRole(MANAGER) {
+    require(_withdrawDelay <= MAX_WITHDRAW_DELAY, "withdrawDelay too long");
     withdrawDelay = _withdrawDelay;
 
     emit SetWithdrawDelay(_withdrawDelay);

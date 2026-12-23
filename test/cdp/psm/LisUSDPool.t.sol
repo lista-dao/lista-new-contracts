@@ -17,6 +17,8 @@ interface IProxyAdminV4 {
 }
 
 contract LisUSDPoolTest is Test {
+  using stdStorage for StdStorage;
+
   LisUSDPoolSet lisUSDPool;
   address admin = address(0x1);
   address user1 = address(0x2);
@@ -271,5 +273,180 @@ contract LisUSDPoolTest is Test {
     lisUSDBalance = IERC20(lisUSD).balanceOf(user1);
     assertEq(lisUSDBalance - asset, 1000 ether, "user1 lisUSD balance 2 error");
     vm.stopPrank();
+  }
+
+  // ---------------------------------------------------------------- duty, maxDuty, withdrawDelay bounds and BOT role admin
+
+  function _deposit(address user, uint256 amount) private {
+    deal(lisUSD, user, amount);
+    vm.startPrank(user);
+    IERC20(lisUSD).approve(address(lisUSDPool), MAX_UINT);
+    lisUSDPool.deposit(amount);
+    vm.stopPrank();
+  }
+
+  function test_setDuty_bounds() public {
+    uint256 scale = lisUSDPool.RATE_SCALE();
+    vm.startPrank(admin);
+
+    vm.expectRevert("duty out of range");
+    lisUSDPool.setDuty(0);
+    vm.expectRevert("duty out of range");
+    lisUSDPool.setDuty(1);
+    vm.expectRevert("duty out of range");
+    lisUSDPool.setDuty(scale - 1);
+    vm.expectRevert("duty out of range");
+    lisUSDPool.setDuty(MAX_DUTY + 1);
+
+    lisUSDPool.setDuty(scale);
+    assertEq(lisUSDPool.duty(), scale, "duty at 0% APY");
+    lisUSDPool.setDuty(MAX_DUTY);
+    assertEq(lisUSDPool.duty(), MAX_DUTY, "duty at max");
+    vm.stopPrank();
+  }
+
+  // a duty below RATE_SCALE is rejected after interest has accrued, and a duty of RATE_SCALE keeps the rate
+  function test_setDuty_rateKeptAtZeroApy() public {
+    _deposit(user1, 100 ether);
+    skip(365 days);
+    uint256 rateBefore = lisUSDPool.getRate();
+    assertGt(rateBefore, lisUSDPool.RATE_SCALE(), "interest accrued");
+
+    vm.startPrank(admin);
+    vm.expectRevert("duty out of range");
+    lisUSDPool.setDuty(1);
+    vm.expectRevert("duty out of range");
+    lisUSDPool.setDuty(0);
+
+    // at 0% APY the rate stays where it is
+    lisUSDPool.setDuty(lisUSDPool.RATE_SCALE());
+    vm.stopPrank();
+    assertEq(lisUSDPool.getRate(), rateBefore, "rate unchanged by setDuty");
+    skip(365 days);
+    assertEq(lisUSDPool.getRate(), rateBefore, "rate unchanged at 0% APY");
+    assertEq(lisUSDPool.assetBalanceOf(user1), (100 ether * rateBefore) / lisUSDPool.RATE_SCALE(), "user assets follow the rate");
+  }
+
+  // with duty written to 0 directly in storage, getRate returns the stored rate
+  function test_getRate_zeroDutyKeepsStoredRate() public {
+    _deposit(user1, 100 ether);
+    skip(365 days);
+    uint256 scale = lisUSDPool.RATE_SCALE();
+    vm.prank(admin);
+    lisUSDPool.setDuty(scale); // settles rate
+    uint256 stored = lisUSDPool.rate();
+    assertGt(stored, scale, "stored rate above scale");
+
+    stdstore.target(address(lisUSDPool)).sig("duty()").checked_write(uint256(0));
+    assertEq(lisUSDPool.duty(), 0, "duty forced to zero");
+    assertEq(lisUSDPool.getRate(), stored, "getRate equals stored rate");
+  }
+
+  function test_setDuty_whenPaused() public {
+    vm.startPrank(admin);
+    lisUSDPool.pause();
+    vm.expectRevert("Pausable: paused");
+    lisUSDPool.setDuty(MAX_DUTY);
+    lisUSDPool.unpause();
+    lisUSDPool.setDuty(MAX_DUTY);
+    vm.stopPrank();
+  }
+
+  // raising the duty requires totalAssets() <= lisUSD balance; lowering does not
+  function test_setDuty_underfunded() public {
+    uint256 scale = lisUSDPool.RATE_SCALE();
+    _deposit(user1, 100 ether);
+    skip(365 days);
+    assertGt(lisUSDPool.totalAssets(), IERC20(lisUSD).balanceOf(address(lisUSDPool)), "totalAssets above balance");
+
+    vm.startPrank(admin);
+    lisUSDPool.setDuty(scale); // lowering
+    vm.expectRevert("pool underfunded");
+    lisUSDPool.setDuty(scale + 1);
+    vm.expectRevert("pool underfunded");
+    lisUSDPool.setDuty(MAX_DUTY);
+    vm.stopPrank();
+
+    // after the difference is transferred in, the duty can be raised
+    uint256 shortfall = lisUSDPool.totalAssets() - IERC20(lisUSD).balanceOf(address(lisUSDPool));
+    deal(lisUSD, admin, shortfall);
+    vm.startPrank(admin);
+    IERC20(lisUSD).transfer(address(lisUSDPool), shortfall);
+    lisUSDPool.setDuty(MAX_DUTY);
+    vm.stopPrank();
+    assertEq(lisUSDPool.duty(), MAX_DUTY, "duty raised");
+  }
+
+  function test_setMaxDuty_bounds() public {
+    uint256 scale = lisUSDPool.RATE_SCALE();
+    uint256 ceiling = lisUSDPool.MAX_DUTY_CEILING();
+    vm.startPrank(admin);
+
+    vm.expectRevert("maxDuty out of range");
+    lisUSDPool.setMaxDuty(ceiling + 1);
+    vm.expectRevert("maxDuty out of range");
+    lisUSDPool.setMaxDuty(scale - 1);
+    // duty is MAX_DUTY from setUp, and maxDuty has to stay >= duty
+    vm.expectRevert("maxDuty out of range");
+    lisUSDPool.setMaxDuty(MAX_DUTY - 1);
+
+    lisUSDPool.setMaxDuty(ceiling);
+    assertEq(lisUSDPool.maxDuty(), ceiling, "maxDuty at ceiling");
+
+    lisUSDPool.setDuty(scale);
+    lisUSDPool.setMaxDuty(scale);
+    assertEq(lisUSDPool.maxDuty(), scale, "maxDuty at scale");
+    vm.stopPrank();
+
+    LisUSDPoolSet impl = new LisUSDPoolSet();
+    vm.expectRevert("maxDuty out of range");
+    new ERC1967Proxy(
+      address(impl),
+      abi.encodeWithSelector(impl.initialize.selector, admin, admin, admin, admin, lisUSD, ceiling + 1, 0)
+    );
+  }
+
+  function test_setWithdrawDelay_cap() public {
+    vm.startPrank(admin);
+    lisUSDPool.setWithdrawDelay(7 days);
+    assertEq(lisUSDPool.withdrawDelay(), 7 days, "delay at cap");
+    vm.expectRevert("withdrawDelay too long");
+    lisUSDPool.setWithdrawDelay(7 days + 1);
+    vm.stopPrank();
+  }
+
+  // after setBotRoleAdmin, MANAGER can revoke BOT
+  function test_setBotRoleAdmin() public {
+    address manager = address(0x3);
+    address bot = address(0x4);
+    bytes32 BOT = lisUSDPool.BOT();
+    bytes32 MANAGER = lisUSDPool.MANAGER();
+
+    // initialize() already sets MANAGER as the BOT admin
+    assertEq(lisUSDPool.getRoleAdmin(BOT), MANAGER, "BOT admin after initialize");
+
+    // put the proxy back into the state of one initialized before that change
+    stdstore.target(address(lisUSDPool)).sig("getRoleAdmin(bytes32)").with_key(BOT).checked_write(bytes32(0));
+    assertEq(lisUSDPool.getRoleAdmin(BOT), bytes32(0), "BOT admin reset");
+
+    vm.startPrank(admin);
+    lisUSDPool.grantRole(MANAGER, manager);
+    lisUSDPool.grantRole(BOT, bot);
+    vm.stopPrank();
+
+    vm.startPrank(manager);
+    vm.expectRevert();
+    lisUSDPool.revokeRole(BOT, bot);
+    vm.expectRevert();
+    lisUSDPool.setBotRoleAdmin();
+    vm.stopPrank();
+
+    vm.prank(admin);
+    lisUSDPool.setBotRoleAdmin();
+    assertEq(lisUSDPool.getRoleAdmin(BOT), MANAGER, "BOT admin is MANAGER");
+
+    vm.prank(manager);
+    lisUSDPool.revokeRole(BOT, bot);
+    assertFalse(lisUSDPool.hasRole(BOT, bot), "bot revoked by manager");
   }
 }
