@@ -152,12 +152,15 @@ contract LendingRewardsDistributor is AccessControlEnumerableUpgradeable, Pausab
     emit WaitingPeriodUpdated(_waitingPeriod);
   }
 
-  /// @dev manager can withdraw all LISTA from the contract in case of emergency
-  function emergencyWithdraw() external onlyRole(MANAGER) {
-    uint256 _amount = IERC20(token).balanceOf(address(this));
-    IERC20(token).safeTransfer(msg.sender, _amount);
+  /// @dev manager can withdraw LISTA from the contract in case of emergency
+  /// @param _to Address that receives the LISTA
+  /// @param _amount Amount of LISTA to withdraw
+  function emergencyWithdraw(address _to, uint256 _amount) external onlyRole(MANAGER) {
+    require(_to != address(0), "Invalid receiver address");
+    require(_amount > 0, "Amount must be greater than zero");
+    IERC20(token).safeTransfer(_to, _amount);
 
-    emit EmergencyWithdrawal(msg.sender, _amount);
+    emit EmergencyWithdrawal(_to, _amount);
   }
 
   /// @dev Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.

@@ -18,6 +18,8 @@ contract LendingRewardsDistributorTest is Test {
   address manager = makeAddr("manager");
   address pauser = makeAddr("pauser");
 
+  event EmergencyWithdrawal(address to, uint256 amount);
+
   function setUp() public {
     lista = new MockERC20("lista", "lista");
 
@@ -69,15 +71,34 @@ contract LendingRewardsDistributorTest is Test {
   }
 
   function test_emergencyWithdraw() public {
+    address receiver = makeAddr("receiver");
     deal(address(lista), address(distributor), 99 ether);
 
     vm.expectRevert();
-    distributor.emergencyWithdraw();
+    distributor.emergencyWithdraw(receiver, 40 ether); // not MANAGER
 
-    vm.prank(manager);
-    distributor.emergencyWithdraw(); // success
+    vm.startPrank(manager);
+    vm.expectRevert("Invalid receiver address");
+    distributor.emergencyWithdraw(address(0), 40 ether);
 
-    assertEq(99 ether, lista.balanceOf(address(manager)));
+    vm.expectRevert("Amount must be greater than zero");
+    distributor.emergencyWithdraw(receiver, 0);
+
+    vm.expectRevert();
+    distributor.emergencyWithdraw(receiver, 99 ether + 1); // more than the balance
+
+    vm.expectEmit(true, true, true, true, address(distributor));
+    emit EmergencyWithdrawal(receiver, 40 ether);
+    distributor.emergencyWithdraw(receiver, 40 ether); // partial
+
+    assertEq(40 ether, lista.balanceOf(receiver));
+    assertEq(59 ether, lista.balanceOf(address(distributor)));
+    assertEq(0, lista.balanceOf(manager));
+
+    distributor.emergencyWithdraw(receiver, 59 ether); // the rest
+    vm.stopPrank();
+
+    assertEq(99 ether, lista.balanceOf(receiver));
     assertEq(0, lista.balanceOf(address(distributor)));
   }
 
