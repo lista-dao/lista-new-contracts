@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import { LisAsterBase } from "./LisAsterBase.t.sol";
 import { IAccessControl } from "@openzeppelin/contracts/access/IAccessControl.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import { PausableUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import { LisAsterDistributor } from "../../src/lisaster/LisAsterDistributor.sol";
 
 contract LisAsterDistributorTest is LisAsterBase {
@@ -219,18 +220,27 @@ contract LisAsterDistributorTest is LisAsterBase {
 
   /// @dev Lowering `waitingPeriod` while a root is pending would retroactively shrink MANAGER's
   ///      veto window on that in-flight root. Disallow the change until the pending root clears.
-  function test_changeWaitingPeriod_revertsWhilePending() public {
+  function test_changeWaitingPeriod_whilePending() public {
     _injectNotified(5 ether);
-    uint256 minPeriod = distributor.MIN_WAITING_PERIOD();
 
     // Stage a root with the default 6h timelock.
     vm.prank(bot);
     distributor.setPendingMerkleRoot(_singleLeafRoot(user, 5 ether), 5 ether);
 
-    // Admin tries to retune the window — must revert while a pending root exists.
+    // Admin lengthens the window while the root is pending; it applies to that root.
     vm.prank(admin);
-    vm.expectRevert(bytes("pending root exists"));
-    distributor.changeWaitingPeriod(minPeriod);
+    distributor.changeWaitingPeriod(2 days);
+    assertEq(distributor.waitingPeriod(), 2 days);
+
+    skip(6 hours);
+    vm.prank(bot);
+    vm.expectRevert(bytes("waiting period"));
+    distributor.acceptMerkleRoot();
+
+    skip(2 days - 6 hours);
+    vm.prank(bot);
+    distributor.acceptMerkleRoot();
+    assertEq(distributor.merkleRoot(), _singleLeafRoot(user, 5 ether));
   }
 
   function test_changeWaitingPeriod_allowedAfterAccept() public {
@@ -493,5 +503,90 @@ contract LisAsterDistributorTest is LisAsterBase {
     vm.expectRevert(abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, other, role));
     vm.prank(other);
     distributor.pause();
+  }
+
+  function test_setPendingMerkleRoot_revertsWhenPaused() public {
+    _injectNotified(1 ether);
+    vm.prank(pauser);
+    distributor.pause();
+    vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
+    vm.prank(bot);
+    distributor.setPendingMerkleRoot(bytes32(uint256(1)), 1 ether);
+  }
+
+  function test_acceptMerkleRoot_revertsWhenPaused() public {
+    _injectNotified(1 ether);
+    vm.prank(bot);
+    distributor.setPendingMerkleRoot(bytes32(uint256(1)), 1 ether);
+    vm.warp(block.timestamp + distributor.waitingPeriod());
+    vm.prank(pauser);
+    distributor.pause();
+
+    vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
+    vm.prank(bot);
+    distributor.acceptMerkleRoot();
+    assertEq(distributor.merkleRoot(), bytes32(0));
+
+    // After unpause the same pending root can be accepted.
+    vm.prank(manager);
+    distributor.unpause();
+    vm.prank(bot);
+    distributor.acceptMerkleRoot();
+    assertEq(distributor.merkleRoot(), bytes32(uint256(1)));
+  }
+
+  function test_revokePendingMerkleRoot_whenPaused() public {
+    _injectNotified(1 ether);
+    vm.prank(bot);
+    distributor.setPendingMerkleRoot(bytes32(uint256(1)), 1 ether);
+    vm.prank(pauser);
+    distributor.pause();
+
+    vm.prank(manager);
+    distributor.revokePendingMerkleRoot();
+    assertEq(distributor.pendingMerkleRoot(), bytes32(0));
+  }
+
+  /* ---------------- setBotRoleAdmin ---------------- */
+
+  function test_setBotRoleAdmin_byAdmin() public {
+    bytes32 botRole = distributor.BOT();
+    // initialize() already sets MANAGER as the BOT admin
+    assertEq(distributor.getRoleAdmin(botRole), distributor.MANAGER());
+
+    // put the proxy back into the state of one initialized before that change:
+    // clear RoleData.adminRole of BOT in the AccessControl namespaced storage
+    bytes32 accessControlSlot = 0x02dd7bc7dec4dceedda775e58dd541e08a116c6c53815c0bd028192f7b626800;
+    vm.store(address(distributor), bytes32(uint256(keccak256(abi.encode(botRole, accessControlSlot))) + 1), bytes32(0));
+    assertEq(distributor.getRoleAdmin(botRole), distributor.DEFAULT_ADMIN_ROLE());
+
+    vm.prank(admin);
+    distributor.setBotRoleAdmin();
+    assertEq(distributor.getRoleAdmin(botRole), distributor.MANAGER());
+
+    // MANAGER can now revoke and grant BOT.
+    vm.startPrank(manager);
+    distributor.revokeRole(botRole, bot);
+    assertFalse(distributor.hasRole(botRole, bot));
+    distributor.grantRole(botRole, other);
+    assertTrue(distributor.hasRole(botRole, other));
+    vm.stopPrank();
+
+    // DEFAULT_ADMIN_ROLE no longer administers BOT.
+    bytes32 managerRole = distributor.MANAGER();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, admin, managerRole)
+    );
+    vm.prank(admin);
+    distributor.grantRole(botRole, bot);
+  }
+
+  function test_setBotRoleAdmin_onlyAdmin() public {
+    bytes32 adminRole = distributor.DEFAULT_ADMIN_ROLE();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, manager, adminRole)
+    );
+    vm.prank(manager);
+    distributor.setBotRoleAdmin();
   }
 }

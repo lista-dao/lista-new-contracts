@@ -4,6 +4,7 @@ pragma solidity ^0.8.10;
 import "forge-std/Test.sol";
 import "forge-std/console.sol";
 import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import { IAccessControl } from "@openzeppelin/contracts/access/IAccessControl.sol";
 
 import { MockERC20 } from "../src/mock/MockERC20.sol";
 import { LendingRewardsDistributorV2 } from "../src/LendingRewardsDistributorV2.sol";
@@ -168,5 +169,63 @@ contract LendingRewardsDistributorV2Test is Test {
 
     vm.expectRevert("Invalid waiting period");
     distributor.changeWaitingPeriod(7 hours);
+
+    distributor.changeWaitingPeriod(7 days); // upper bound, success
+    assertEq(7 days, distributor.waitingPeriod());
+
+    vm.expectRevert("Invalid waiting period");
+    distributor.changeWaitingPeriod(7 days + 1);
+    vm.stopPrank();
+  }
+
+  function test_changeWaitingPeriod_whenPaused() public {
+    vm.prank(pauser);
+    distributor.pause();
+
+    vm.prank(manager);
+    distributor.changeWaitingPeriod(2 days);
+    assertEq(2 days, distributor.waitingPeriod());
+  }
+
+  function test_setBotRoleAdmin_byAdmin() public {
+    bytes32 botRole = distributor.BOT();
+    // initialize() already sets MANAGER as the BOT admin
+    assertEq(distributor.getRoleAdmin(botRole), distributor.MANAGER());
+
+    // put the proxy back into the state of one initialized before that change:
+    // clear RoleData.adminRole of BOT in the AccessControl namespaced storage
+    bytes32 accessControlSlot = 0x02dd7bc7dec4dceedda775e58dd541e08a116c6c53815c0bd028192f7b626800;
+    vm.store(address(distributor), bytes32(uint256(keccak256(abi.encode(botRole, accessControlSlot))) + 1), bytes32(0));
+    assertEq(distributor.getRoleAdmin(botRole), distributor.DEFAULT_ADMIN_ROLE());
+
+    vm.prank(admin);
+    distributor.setBotRoleAdmin();
+    assertEq(distributor.getRoleAdmin(botRole), distributor.MANAGER());
+
+    // MANAGER can now revoke and grant BOT.
+    address newBot = makeAddr("newBot");
+    vm.startPrank(manager);
+    distributor.revokeRole(botRole, bot);
+    assertFalse(distributor.hasRole(botRole, bot));
+    distributor.grantRole(botRole, newBot);
+    assertTrue(distributor.hasRole(botRole, newBot));
+    vm.stopPrank();
+
+    // DEFAULT_ADMIN_ROLE no longer administers BOT.
+    bytes32 managerRole = distributor.MANAGER();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, admin, managerRole)
+    );
+    vm.prank(admin);
+    distributor.grantRole(botRole, bot);
+  }
+
+  function test_setBotRoleAdmin_onlyAdmin() public {
+    bytes32 adminRole = distributor.DEFAULT_ADMIN_ROLE();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, manager, adminRole)
+    );
+    vm.prank(manager);
+    distributor.setBotRoleAdmin();
   }
 }

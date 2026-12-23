@@ -81,11 +81,13 @@ contract LisAsterStaking is
   }
 
   /* ADMIN */
+  /// @notice Pauses the contract. Callable by PAUSER.
   function pause() external onlyRole(PAUSER) {
     _pause();
   }
 
-  function unpause() external onlyRole(PAUSER) {
+  /// @notice Unpauses the contract. Callable by MANAGER.
+  function unpause() external onlyRole(MANAGER) {
     _unpause();
   }
 

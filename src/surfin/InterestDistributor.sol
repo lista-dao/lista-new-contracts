@@ -125,6 +125,8 @@ contract InterestDistributor is
     _grantRole(BOT, _bot);
     _grantRole(PAUSER, _pauser);
     _grantRole(FUNDER, _funder);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /**
@@ -262,6 +264,11 @@ contract InterestDistributor is
     IERC20(_token).safeTransfer(msg.sender, _amount);
 
     emit EmergencyWithdrawal(msg.sender, _token, _amount);
+  }
+
+  /// @dev Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /// @dev pause the contract

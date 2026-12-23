@@ -4,6 +4,7 @@ pragma solidity ^0.8.10;
 import "forge-std/Test.sol";
 import "forge-std/console.sol";
 import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import { IAccessControl } from "@openzeppelin/contracts/access/IAccessControl.sol";
 
 import { MockERC20 } from "../src/mock/MockERC20.sol";
 import { VeListaInterestRebater } from "../src/VeListaInterestRebater.sol";
@@ -122,5 +123,47 @@ contract VeListaInterestRebaterTest is Test {
 
     vm.expectRevert("Invalid waiting period");
     rebater.changeWaitingPeriod(7 hours);
+  }
+
+  function test_setBotRoleAdmin_byAdmin() public {
+    bytes32 botRole = rebater.BOT();
+    // initialize() already sets MANAGER as the BOT admin
+    assertEq(rebater.getRoleAdmin(botRole), rebater.MANAGER());
+
+    // put the proxy back into the state of one initialized before that change:
+    // clear RoleData.adminRole of BOT in the AccessControl namespaced storage
+    bytes32 accessControlSlot = 0x02dd7bc7dec4dceedda775e58dd541e08a116c6c53815c0bd028192f7b626800;
+    vm.store(address(rebater), bytes32(uint256(keccak256(abi.encode(botRole, accessControlSlot))) + 1), bytes32(0));
+    assertEq(rebater.getRoleAdmin(botRole), rebater.DEFAULT_ADMIN_ROLE());
+
+    vm.prank(admin);
+    rebater.setBotRoleAdmin();
+    assertEq(rebater.getRoleAdmin(botRole), rebater.MANAGER());
+
+    // MANAGER can now revoke and grant BOT.
+    address newBot = makeAddr("newBot");
+    vm.startPrank(manager);
+    rebater.revokeRole(botRole, bot);
+    assertFalse(rebater.hasRole(botRole, bot));
+    rebater.grantRole(botRole, newBot);
+    assertTrue(rebater.hasRole(botRole, newBot));
+    vm.stopPrank();
+
+    // DEFAULT_ADMIN_ROLE no longer administers BOT.
+    bytes32 managerRole = rebater.MANAGER();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, admin, managerRole)
+    );
+    vm.prank(admin);
+    rebater.grantRole(botRole, bot);
+  }
+
+  function test_setBotRoleAdmin_onlyAdmin() public {
+    bytes32 adminRole = rebater.DEFAULT_ADMIN_ROLE();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, manager, adminRole)
+    );
+    vm.prank(manager);
+    rebater.setBotRoleAdmin();
   }
 }

@@ -85,6 +85,8 @@ contract AsterRewards is
     _grantRole(PAUSER, pauser);
     _grantRole(MANAGER, manager);
     _grantRole(BOT, bot);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
 
     asterToken = asterToken_;
   }
@@ -98,6 +100,12 @@ contract AsterRewards is
     if (newOperator != address(0) && _operators.add(newOperator)) {
       emit OperatorAdded(newOperator);
     }
+  }
+
+  /* ROLE ADMIN */
+  /// @notice Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /* ONE-SHOT SETTER */
@@ -230,12 +238,12 @@ contract AsterRewards is
   }
 
   /* ADMIN */
-  /// @notice PAUSER can fast-trip the contract in an incident;
-  ///         resuming requires the MANAGER multisig to deliberate.
+  /// @notice Pauses the contract. Callable by PAUSER.
   function pause() external onlyRole(PAUSER) {
     _pause();
   }
 
+  /// @notice Unpauses the contract. Callable by MANAGER.
   function unpause() external onlyRole(MANAGER) {
     _unpause();
   }

@@ -95,6 +95,8 @@ contract LendingRewardsDistributorV2 is
     _grantRole(MANAGER, _manager);
     _grantRole(BOT, _bot);
     _grantRole(PAUSER, _pauser);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /**
@@ -191,8 +193,11 @@ contract LendingRewardsDistributorV2 is
 
   /// @dev Change waiting period.
   /// @param _waitingPeriod Waiting period to be set
-  function changeWaitingPeriod(uint256 _waitingPeriod) external onlyRole(MANAGER) whenNotPaused {
-    require(_waitingPeriod >= 6 hours && _waitingPeriod != waitingPeriod, "Invalid waiting period");
+  function changeWaitingPeriod(uint256 _waitingPeriod) external onlyRole(MANAGER) {
+    require(
+      _waitingPeriod >= 6 hours && _waitingPeriod <= 7 days && _waitingPeriod != waitingPeriod,
+      "Invalid waiting period"
+    );
     waitingPeriod = _waitingPeriod;
 
     emit WaitingPeriodUpdated(_waitingPeriod);
@@ -219,6 +224,11 @@ contract LendingRewardsDistributorV2 is
     IERC20(token).safeTransfer(msg.sender, _amount);
 
     emit EmergencyWithdrawal(msg.sender, token, _amount);
+  }
+
+  /// @dev Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /// @dev pause the contract

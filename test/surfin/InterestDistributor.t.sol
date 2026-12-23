@@ -2,6 +2,7 @@
 pragma solidity ^0.8.20;
 
 import "./SurfinTestBase.sol";
+import { IAccessControl } from "@openzeppelin/contracts/access/IAccessControl.sol";
 
 /**
  * Test group 3 / module D — InterestDistributor (cumulative Merkle interest).
@@ -353,5 +354,47 @@ contract InterestDistributorTest is SurfinTestBase {
     vm.prank(manager);
     distributor.emergencyWithdraw(address(usdt));
     assertEq(usdt.balanceOf(manager), 1_000 ether, "funds reached the logged receiver");
+  }
+
+  function test_setBotRoleAdmin_byAdmin() public {
+    bytes32 botRole = distributor.BOT();
+    // initialize() already sets MANAGER as the BOT admin
+    assertEq(distributor.getRoleAdmin(botRole), distributor.MANAGER());
+
+    // put the proxy back into the state of one initialized before that change:
+    // clear RoleData.adminRole of BOT in the AccessControl namespaced storage
+    bytes32 accessControlSlot = 0x02dd7bc7dec4dceedda775e58dd541e08a116c6c53815c0bd028192f7b626800;
+    vm.store(address(distributor), bytes32(uint256(keccak256(abi.encode(botRole, accessControlSlot))) + 1), bytes32(0));
+    assertEq(distributor.getRoleAdmin(botRole), distributor.DEFAULT_ADMIN_ROLE());
+
+    vm.prank(admin);
+    distributor.setBotRoleAdmin();
+    assertEq(distributor.getRoleAdmin(botRole), distributor.MANAGER());
+
+    // MANAGER can now revoke and grant BOT.
+    address newBot = makeAddr("newBot");
+    vm.startPrank(manager);
+    distributor.revokeRole(botRole, bot);
+    assertFalse(distributor.hasRole(botRole, bot));
+    distributor.grantRole(botRole, newBot);
+    assertTrue(distributor.hasRole(botRole, newBot));
+    vm.stopPrank();
+
+    // DEFAULT_ADMIN_ROLE no longer administers BOT.
+    bytes32 managerRole = distributor.MANAGER();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, admin, managerRole)
+    );
+    vm.prank(admin);
+    distributor.grantRole(botRole, bot);
+  }
+
+  function test_setBotRoleAdmin_onlyAdmin() public {
+    bytes32 adminRole = distributor.DEFAULT_ADMIN_ROLE();
+    vm.expectRevert(
+      abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, manager, adminRole)
+    );
+    vm.prank(manager);
+    distributor.setBotRoleAdmin();
   }
 }

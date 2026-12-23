@@ -942,4 +942,50 @@ contract BpnEarnPoolTest is SurfinTestBase {
     assertEq(claimable, 0);
     assertEq(pool.nextRequestId(), 1);
   }
+
+  /// @dev shared body: `target` is the pool or the adapter, both AccessControl with a BOT role.
+  function _checkSetBotRoleAdmin(address target) internal {
+    IAccessControl ac = IAccessControl(target);
+    bytes32 botRole = pool.BOT();
+    bytes32 managerRole = pool.MANAGER();
+    bytes4 unauthorized = IAccessControl.AccessControlUnauthorizedAccount.selector;
+
+    // initialize() already sets MANAGER as the BOT admin
+    assertEq(ac.getRoleAdmin(botRole), managerRole);
+
+    // put the proxy back into the state of one initialized before that change:
+    // clear RoleData.adminRole of BOT in the AccessControl namespaced storage
+    bytes32 accessControlSlot = 0x02dd7bc7dec4dceedda775e58dd541e08a116c6c53815c0bd028192f7b626800;
+    vm.store(target, bytes32(uint256(keccak256(abi.encode(botRole, accessControlSlot))) + 1), bytes32(0));
+    assertEq(ac.getRoleAdmin(botRole), bytes32(0));
+
+    vm.expectRevert(abi.encodeWithSelector(unauthorized, manager, bytes32(0)));
+    vm.prank(manager);
+    CreditFundBase(target).setBotRoleAdmin();
+
+    vm.prank(admin);
+    CreditFundBase(target).setBotRoleAdmin();
+    assertEq(ac.getRoleAdmin(botRole), managerRole);
+
+    // MANAGER can now revoke and grant BOT; DEFAULT_ADMIN_ROLE no longer can.
+    address newBot = makeAddr("newBot");
+    vm.startPrank(manager);
+    ac.revokeRole(botRole, bot);
+    assertFalse(ac.hasRole(botRole, bot));
+    ac.grantRole(botRole, newBot);
+    assertTrue(ac.hasRole(botRole, newBot));
+    vm.stopPrank();
+
+    vm.expectRevert(abi.encodeWithSelector(unauthorized, admin, managerRole));
+    vm.prank(admin);
+    ac.grantRole(botRole, bot);
+  }
+
+  function test_setBotRoleAdmin_pool() public {
+    _checkSetBotRoleAdmin(address(pool));
+  }
+
+  function test_setBotRoleAdmin_adapter() public {
+    _checkSetBotRoleAdmin(address(adapter));
+  }
 }

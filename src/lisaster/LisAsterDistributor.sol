@@ -117,6 +117,8 @@ contract LisAsterDistributor is
     _grantRole(MANAGER, p.manager);
     _grantRole(BOT, p.bot);
     _grantRole(PAUSER, p.pauser);
+    // BOT is granted and revoked by MANAGER
+    _setRoleAdmin(BOT, MANAGER);
 
     asterToken = p.asterToken;
     lisAster = p.lisAster;
@@ -124,6 +126,12 @@ contract LisAsterDistributor is
     staking = p.staking;
     rewards = p.rewards;
     waitingPeriod = p.waitingPeriod;
+  }
+
+  /* ROLE ADMIN */
+  /// @notice Sets MANAGER as the admin of the BOT role. Callable by DEFAULT_ADMIN_ROLE.
+  function setBotRoleAdmin() external onlyRole(DEFAULT_ADMIN_ROLE) {
+    _setRoleAdmin(BOT, MANAGER);
   }
 
   /* RECORD INFLOW */
@@ -141,7 +149,10 @@ contract LisAsterDistributor is
   /// @notice Stage a candidate root. BOT-only. Validates the candidate at stage time so that
   ///         a later `acceptMerkleRoot` only has to enforce the time lock. Re-staging
   ///         overwrites any prior pending root and resets the wait clock.
-  function setPendingMerkleRoot(bytes32 root, uint256 newTotalAllocated) external override onlyRole(BOT) {
+  function setPendingMerkleRoot(
+    bytes32 root,
+    uint256 newTotalAllocated
+  ) external override onlyRole(BOT) whenNotPaused {
     require(root != bytes32(0), "zero root");
     require(newTotalAllocated >= totalAllocated, "allocated decrease");
     require(newTotalAllocated <= totalNotified, "exceeds notified");
@@ -154,7 +165,7 @@ contract LisAsterDistributor is
   /// @notice Promote the staged pending root to live. BOT-only, callable once
   ///         `block.timestamp >= lastSetTime + waitingPeriod`. The time-lock gives MANAGER
   ///         a window to `revokePendingMerkleRoot` if the staged root looks wrong.
-  function acceptMerkleRoot() external override onlyRole(BOT) {
+  function acceptMerkleRoot() external override onlyRole(BOT) whenNotPaused {
     bytes32 root = pendingMerkleRoot;
     require(root != bytes32(0), "no pending root");
     require(block.timestamp >= lastSetTime + waitingPeriod, "waiting period");
@@ -189,11 +200,9 @@ contract LisAsterDistributor is
 
   /// @notice Tune the time-lock window. Admin-only. Floored at `MIN_WAITING_PERIOD` so that
   ///         MANAGER's revoke window can never be configured below the safety threshold.
-  ///         Disallowed while a pending root is in flight: otherwise lowering the window
-  ///         would implicitly shrink MANAGER's veto time on the currently staged root.
-  ///         If the admin needs to change the period mid-flight, revoke the pending root first.
+  ///         Allowed while a pending root is staged: `acceptMerkleRoot` reads the period in
+  ///         force at accept time, so the new value applies to that root as well.
   function changeWaitingPeriod(uint256 newWaitingPeriod) external override onlyRole(DEFAULT_ADMIN_ROLE) {
-    require(pendingMerkleRoot == bytes32(0), "pending root exists");
     require(newWaitingPeriod >= MIN_WAITING_PERIOD, "waitingPeriod too short");
     waitingPeriod = newWaitingPeriod;
     emit WaitingPeriodUpdated(newWaitingPeriod);
@@ -264,12 +273,12 @@ contract LisAsterDistributor is
   }
 
   /* ADMIN */
-  /// @notice PAUSER can fast-trip the contract in an incident;
-  ///         resuming requires the MANAGER multisig to deliberate.
+  /// @notice Pauses the contract. Callable by PAUSER.
   function pause() external onlyRole(PAUSER) {
     _pause();
   }
 
+  /// @notice Unpauses the contract. Callable by MANAGER.
   function unpause() external onlyRole(MANAGER) {
     _unpause();
   }
