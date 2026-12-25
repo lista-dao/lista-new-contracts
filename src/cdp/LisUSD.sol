@@ -20,6 +20,7 @@
 pragma solidity ^0.8.10;
 
 import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import "@openzeppelin/contracts-upgradeable/utils/structs/EnumerableSetUpgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/IERC20MetadataUpgradeable.sol";
 
 // FIXME: This contract was altered compared to the production version.
@@ -27,6 +28,8 @@ import "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/IERC20Metadat
 // New deployments of this contract will need to include custom events (TO DO).
 
 contract LisUSD is Initializable, IERC20MetadataUpgradeable {
+    using EnumerableSetUpgradeable for EnumerableSetUpgradeable.AddressSet;
+
     enum Role {
         NONE, // 0
         MINTER, // 1
@@ -35,12 +38,29 @@ contract LisUSD is Initializable, IERC20MetadataUpgradeable {
     }
 
     // --- Auth ---
-    mapping (address => uint) public wards;
+    // The former auth mapping. It is not read any more and only keeps its storage slot:
+    // roles are now held in `wards`, declared at the end of the storage.
+    mapping (address => uint) private _deprecatedWards;
+
+    event Rely(address indexed guy, uint256 role);
+    event Deny(address indexed guy);
+
     function rely(address guy, uint role) external onlyAdmin {
+        require(guy != address(0), "LisUSD/zero-address");
         require(role > 0 && role <= uint(type(Role).max), "LisUSD/invalid-role");
         wards[guy] = role;
+        _holders.add(guy);
+        emit Rely(guy, role);
     }
-    function deny(address guy) external onlyAdmin { wards[guy] = 0; }
+    function deny(address guy) external onlyAdmin {
+        wards[guy] = 0;
+        _holders.remove(guy);
+        emit Deny(guy);
+    }
+    // every account that holds a role
+    function holders() external view returns (address[] memory) {
+        return _holders.values();
+    }
 
     modifier onlyMinter() {
         require(wards[msg.sender] == uint(Role.MINTER), "LisUSD/not-authorized-minter");
@@ -80,8 +100,19 @@ contract LisUSD is Initializable, IERC20MetadataUpgradeable {
     // default admin is TimeLock contract
     address public constant DEFAULT_ADMIN = 0x07D274a68393E8b8a2CCf19A2ce4Ba3518735253;
 
+    // wards: account => role (see Role); _holders: every account with a role.
+    // New state variables go after these two.
+    mapping (address => uint) public wards;
+    EnumerableSetUpgradeable.AddressSet private _holders;
+
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
     function initialize(uint256 chainId_, string memory symbol_, uint256 supplyCap_) external initializer {
         wards[msg.sender] = 1;
+        _holders.add(msg.sender);
         DOMAIN_SEPARATOR = keccak256(abi.encode(
             keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
             keccak256(bytes(name)),
