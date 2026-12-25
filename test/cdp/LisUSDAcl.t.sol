@@ -143,4 +143,95 @@ contract LisUSDAclTest is Test {
         vm.stopPrank();
         assertEq(3, lisUSD.wards(address(2)));
     }
+
+    // --- the former auth mapping is not read after the upgrade ---
+
+    address constant TIMELOCK = 0x07D274a68393E8b8a2CCf19A2ce4Ba3518735253;
+    address constant MANAGER_SAFE = 0x8d388136d578dCD791D081c6042284CED6d9B0c6;
+
+    event Rely(address indexed guy, uint256 role);
+    event Deny(address indexed guy);
+
+    function _formerWard(address guy) internal view returns (uint256) {
+        // the former mapping sits at slot 1
+        return uint256(vm.load(address(lisUSD), keccak256(abi.encode(guy, uint256(1)))));
+    }
+
+    function test_formerWardsGiveNoPermission() public {
+        // both held a ward before the upgrade and the entries are still in storage
+        assertEq(_formerWard(TIMELOCK), 1);
+        assertEq(_formerWard(MANAGER_SAFE), 2);
+        assertEq(lisUSD.wards(TIMELOCK), 0);
+        assertEq(lisUSD.wards(MANAGER_SAFE), 0);
+
+        vm.prank(TIMELOCK);
+        vm.expectRevert("LisUSD/not-authorized-minter");
+        lisUSD.mint(user0, 1 ether);
+
+        uint256 cap = lisUSD.supplyCap();
+        vm.prank(MANAGER_SAFE);
+        vm.expectRevert("LisUSD/not-authorized-manager");
+        lisUSD.setSupplyCap(cap + 1);
+    }
+
+    function test_upgradeBatch_relyTimeLockAndManager() public {
+        uint256 totalSupply = lisUSD.totalSupply();
+        uint256 cap = lisUSD.supplyCap();
+        bytes32 domainSeparator = lisUSD.DOMAIN_SEPARATOR();
+
+        // the rest of the mainnet batch, after the upgrade done in setUp
+        vm.startPrank(TIMELOCK);
+        lisUSD.deny(minter);
+        vm.expectEmit(true, false, false, true, address(lisUSD));
+        emit Rely(TIMELOCK, 1);
+        lisUSD.rely(TIMELOCK, 1);
+        lisUSD.rely(MANAGER_SAFE, 2);
+        vm.stopPrank();
+
+        address[] memory list = lisUSD.holders();
+        assertEq(list.length, 2);
+        assertEq(list[0], TIMELOCK);
+        assertEq(list[1], MANAGER_SAFE);
+        assertEq(lisUSD.wards(TIMELOCK), 1);
+        assertEq(lisUSD.wards(MANAGER_SAFE), 2);
+
+        assertEq(lisUSD.totalSupply(), totalSupply);
+        assertEq(lisUSD.supplyCap(), cap);
+        assertEq(lisUSD.DOMAIN_SEPARATOR(), domainSeparator);
+
+        deal(address(lisUSD), user0, 0);
+        vm.prank(TIMELOCK);
+        lisUSD.mint(user0, 100 ether);
+        assertEq(lisUSD.balanceOf(user0), 100 ether);
+
+        vm.prank(MANAGER_SAFE);
+        lisUSD.setSupplyCap(cap + 1);
+        assertEq(lisUSD.supplyCap(), cap + 1);
+    }
+
+    function test_holders_followRelyAndDeny() public {
+        assertEq(lisUSD.holders().length, 1); // `minter`, from setUp
+
+        vm.startPrank(TIMELOCK);
+        lisUSD.rely(newAdmin0, 1);
+        lisUSD.rely(newAdmin0, 2); // changing the role keeps one entry
+        assertEq(lisUSD.holders().length, 2);
+        assertEq(lisUSD.wards(newAdmin0), 2);
+
+        vm.expectEmit(true, false, false, true, address(lisUSD));
+        emit Deny(newAdmin0);
+        lisUSD.deny(newAdmin0);
+        assertEq(lisUSD.holders().length, 1);
+        assertEq(lisUSD.wards(newAdmin0), 0);
+
+        vm.expectRevert("LisUSD/zero-address");
+        lisUSD.rely(address(0), 1);
+        vm.stopPrank();
+    }
+
+    function test_implementation_cannotBeInitialized() public {
+        LisUSD impl = new LisUSD();
+        vm.expectRevert("Initializable: contract is already initialized");
+        impl.initialize(56, "lisUSD", 1);
+    }
 }
