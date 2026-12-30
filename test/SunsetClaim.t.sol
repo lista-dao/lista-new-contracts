@@ -18,8 +18,9 @@ contract SunsetClaimTest is Test {
 
   address admin = makeAddr("admin");
   address manager = makeAddr("manager");
+  address bot = makeAddr("bot");
   address pauser = makeAddr("pauser");
-  address treasury = makeAddr("treasury");
+  address receiver = makeAddr("receiver");
   address alice = makeAddr("alice");
   address bob = makeAddr("bob");
   address carol = makeAddr("carol");
@@ -29,8 +30,8 @@ contract SunsetClaimTest is Test {
   uint256 claimDeadline;
 
   // ledger 1: alice 100 A, bob 50 A, alice 30 B, carol 20 A
-  uint256 constant ALLOC_A = 170 ether;
-  uint256 constant ALLOC_B = 30 ether;
+  uint256 constant TOTAL_A = 170 ether;
+  uint256 constant TOTAL_B = 30 ether;
 
   bytes32[4] leaves;
   bytes32 root;
@@ -41,7 +42,9 @@ contract SunsetClaimTest is Test {
 
     claimDeadline = block.timestamp + 90 days;
     impl = new SunsetClaim();
-    sunset = _deploy(admin, manager, pauser, treasury, claimDeadline, WAITING_PERIOD);
+    sunset = _deploy(admin, manager, bot, pauser, claimDeadline, WAITING_PERIOD);
+    _whitelist(address(tokenA), true);
+    _whitelist(address(tokenB), true);
 
     leaves[0] = _leaf(alice, address(tokenA), 100 ether);
     leaves[1] = _leaf(bob, address(tokenA), 50 ether);
@@ -55,16 +58,25 @@ contract SunsetClaimTest is Test {
   function _deploy(
     address _admin,
     address _manager,
+    address _bot,
     address _pauser,
-    address _treasury,
     uint256 _claimDeadline,
     uint256 _waitingPeriod
   ) internal returns (SunsetClaim) {
     ERC1967Proxy proxy = new ERC1967Proxy(
       address(impl),
-      abi.encodeCall(SunsetClaim.initialize, (_admin, _manager, _pauser, _treasury, _claimDeadline, _waitingPeriod))
+      abi.encodeCall(SunsetClaim.initialize, (_admin, _manager, _bot, _pauser, _claimDeadline, _waitingPeriod))
     );
     return SunsetClaim(address(proxy));
+  }
+
+  function _whitelist(address token, bool on) internal {
+    address[] memory t = new address[](1);
+    bool[] memory w = new bool[](1);
+    t[0] = token;
+    w[0] = on;
+    vm.prank(manager);
+    sunset.setTokenWhitelist(t, w);
   }
 
   function _leaf(address account, address token, uint256 totalAmount) internal view returns (bytes32) {
@@ -85,30 +97,18 @@ contract SunsetClaimTest is Test {
     proof[1] = index < 2 ? _hashPair(l[2], l[3]) : _hashPair(l[0], l[1]);
   }
 
-  function _tokens() internal view returns (address[] memory t) {
-    t = new address[](2);
-    t[0] = address(tokenA);
-    t[1] = address(tokenB);
-  }
-
-  function _allocated(uint256 a, uint256 b) internal pure returns (uint256[] memory x) {
-    x = new uint256[](2);
-    x[0] = a;
-    x[1] = b;
-  }
-
   function _fund(uint256 a, uint256 b) internal {
     tokenA.mint(address(sunset), a);
     tokenB.mint(address(sunset), b);
   }
 
-  /// @dev fund, propose, wait and accept ledger 1
+  /// @dev fund the contract, then have the bot set and accept ledger 1
   function _activate() internal {
-    _fund(ALLOC_A, ALLOC_B);
-    vm.startPrank(manager);
-    sunset.setPendingMerkleRoot(root, _tokens(), _allocated(ALLOC_A, ALLOC_B));
+    _fund(TOTAL_A, TOTAL_B);
+    vm.startPrank(bot);
+    sunset.setPendingMerkleRoot(root);
     skip(WAITING_PERIOD);
-    sunset.acceptMerkleRoot(new address[](0));
+    sunset.acceptMerkleRoot();
     vm.stopPrank();
   }
 
@@ -119,7 +119,6 @@ contract SunsetClaimTest is Test {
   /* ---------------------------- initialize ---------------------------- */
 
   function test_setUp() public view {
-    assertEq(treasury, sunset.treasury());
     assertEq(claimDeadline, sunset.claimDeadline());
     assertEq(WAITING_PERIOD, sunset.waitingPeriod());
     assertEq(type(uint256).max, sunset.lastSetTime());
@@ -128,153 +127,122 @@ contract SunsetClaimTest is Test {
 
     assertTrue(sunset.hasRole(sunset.DEFAULT_ADMIN_ROLE(), admin));
     assertTrue(sunset.hasRole(sunset.MANAGER(), manager));
+    assertTrue(sunset.hasRole(sunset.BOT(), bot));
     assertTrue(sunset.hasRole(sunset.PAUSER(), pauser));
+    assertEq(sunset.MANAGER(), sunset.getRoleAdmin(sunset.BOT()));
   }
 
   function test_initialize_reverts() public {
     uint256 deadline = block.timestamp + 90 days;
 
     vm.expectRevert("Invalid admin address");
-    _deploy(address(0), manager, pauser, treasury, deadline, WAITING_PERIOD);
+    _deploy(address(0), manager, bot, pauser, deadline, WAITING_PERIOD);
 
     vm.expectRevert("Invalid manager address");
-    _deploy(admin, address(0), pauser, treasury, deadline, WAITING_PERIOD);
+    _deploy(admin, address(0), bot, pauser, deadline, WAITING_PERIOD);
+
+    vm.expectRevert("Invalid bot address");
+    _deploy(admin, manager, address(0), pauser, deadline, WAITING_PERIOD);
 
     vm.expectRevert("Invalid pauser address");
-    _deploy(admin, manager, address(0), treasury, deadline, WAITING_PERIOD);
-
-    vm.expectRevert("Invalid treasury address");
-    _deploy(admin, manager, pauser, address(0), deadline, WAITING_PERIOD);
+    _deploy(admin, manager, bot, address(0), deadline, WAITING_PERIOD);
 
     vm.expectRevert("Invalid waiting period");
-    _deploy(admin, manager, pauser, treasury, deadline, 6 hours - 1);
+    _deploy(admin, manager, bot, pauser, deadline, 6 hours - 1);
 
     vm.expectRevert("Invalid waiting period");
-    _deploy(admin, manager, pauser, treasury, deadline, 7 days + 1);
+    _deploy(admin, manager, bot, pauser, deadline, 7 days + 1);
 
     vm.expectRevert("Invalid claim deadline");
-    _deploy(admin, manager, pauser, treasury, block.timestamp + WAITING_PERIOD, WAITING_PERIOD);
+    _deploy(admin, manager, bot, pauser, block.timestamp + WAITING_PERIOD, WAITING_PERIOD);
+
+    vm.expectRevert("Invalid claim deadline");
+    _deploy(admin, manager, bot, pauser, block.timestamp + 4 * 365 days + 1, WAITING_PERIOD);
   }
 
-  /* ---------------------------- ledger ---------------------------- */
+  function test_initialize_onlyOnce() public {
+    vm.expectRevert(Initializable.InvalidInitialization.selector);
+    sunset.initialize(admin, manager, bot, pauser, claimDeadline, WAITING_PERIOD);
 
-  function test_setPendingMerkleRoot() public {
-    vm.prank(manager);
-    sunset.setPendingMerkleRoot(root, _tokens(), _allocated(ALLOC_A, ALLOC_B));
+    // the implementation itself can never be initialized
+    vm.expectRevert(Initializable.InvalidInitialization.selector);
+    impl.initialize(admin, manager, bot, pauser, claimDeadline, WAITING_PERIOD);
+  }
+
+  /* ---------------------------- merkle root ---------------------------- */
+
+  function test_pendingMerkleRoot() public {
+    vm.startPrank(bot);
+    vm.expectRevert("Invalid pending merkle root");
+    sunset.acceptMerkleRoot();
+
+    sunset.setPendingMerkleRoot(root); // success
+
+    vm.expectRevert("Invalid new merkle root");
+    sunset.setPendingMerkleRoot(root); // revert on duplicate
 
     assertEq(root, sunset.pendingMerkleRoot());
     assertEq(block.timestamp, sunset.lastSetTime());
     assertEq(bytes32(0), sunset.merkleRoot());
 
-    (address[] memory t, uint256[] memory x) = sunset.getPendingAllocation();
-    assertEq(2, t.length);
-    assertEq(address(tokenA), t[0]);
-    assertEq(address(tokenB), t[1]);
-    assertEq(ALLOC_A, x[0]);
-    assertEq(ALLOC_B, x[1]);
-
-    // nothing is claimable before the ledger is accepted
-    assertFalse(sunset.tokens(address(tokenA)));
+    // nothing is claimable before the merkle root is accepted
     vm.expectRevert("Invalid merkle root");
     sunset.claim(alice, address(tokenA), 100 ether, _proof(leaves, 0));
+
+    vm.expectRevert("Not ready to accept");
+    sunset.acceptMerkleRoot();
+
+    skip(WAITING_PERIOD);
+    sunset.acceptMerkleRoot(); // success
+    vm.stopPrank();
+
+    assertEq(bytes32(0), sunset.pendingMerkleRoot());
+    assertEq(type(uint256).max, sunset.lastSetTime());
+    assertEq(root, sunset.merkleRoot());
   }
 
   function test_setPendingMerkleRoot_reverts() public {
-    address[] memory t = _tokens();
-    uint256[] memory x = _allocated(ALLOC_A, ALLOC_B);
-
-    _expectUnauthorized(stranger, sunset.MANAGER());
+    _expectUnauthorized(stranger, sunset.BOT());
     vm.prank(stranger);
-    sunset.setPendingMerkleRoot(root, t, x);
+    sunset.setPendingMerkleRoot(root);
 
-    // the pauser cannot propose a ledger either
-    _expectUnauthorized(pauser, sunset.MANAGER());
+    _expectUnauthorized(pauser, sunset.BOT());
     vm.prank(pauser);
-    sunset.setPendingMerkleRoot(root, t, x);
+    sunset.setPendingMerkleRoot(root);
 
-    vm.startPrank(manager);
+    vm.startPrank(bot);
 
     vm.expectRevert("Invalid new merkle root");
-    sunset.setPendingMerkleRoot(bytes32(0), t, x);
+    sunset.setPendingMerkleRoot(bytes32(0));
 
-    vm.expectRevert("Invalid input lengths");
-    sunset.setPendingMerkleRoot(root, new address[](0), new uint256[](0));
+    sunset.setPendingMerkleRoot(root);
 
-    vm.expectRevert("Invalid input lengths");
-    sunset.setPendingMerkleRoot(root, t, new uint256[](1));
-
-    address[] memory zero = _tokens();
-    zero[1] = address(0);
-    vm.expectRevert("Invalid token address");
-    sunset.setPendingMerkleRoot(root, zero, x);
-
-    address[] memory dup = _tokens();
-    dup[1] = address(tokenA);
-    vm.expectRevert("Duplicate token");
-    sunset.setPendingMerkleRoot(root, dup, x);
-
-    sunset.setPendingMerkleRoot(root, t, x); // success
-
-    // only one pending ledger at a time
+    // only one pending merkle root at a time
     vm.expectRevert("Invalid new merkle root");
-    sunset.setPendingMerkleRoot(bytes32(uint256(1)), t, x);
-
-    vm.stopPrank();
-  }
-
-  function test_setPendingMerkleRoot_tooLate() public {
-    // a ledger that could not be accepted before the deadline is refused
-    vm.warp(claimDeadline - WAITING_PERIOD);
-    vm.prank(manager);
-    vm.expectRevert("Too late");
-    sunset.setPendingMerkleRoot(root, _tokens(), _allocated(ALLOC_A, ALLOC_B));
-  }
-
-  function test_acceptMerkleRoot() public {
-    address[] memory none = new address[](0);
-
-    vm.startPrank(manager);
-    vm.expectRevert("Invalid pending merkle root");
-    sunset.acceptMerkleRoot(none);
-
-    sunset.setPendingMerkleRoot(root, _tokens(), _allocated(ALLOC_A, ALLOC_B));
-
-    vm.expectRevert("Not ready to accept");
-    sunset.acceptMerkleRoot(none);
+    sunset.setPendingMerkleRoot(bytes32(uint256(1)));
 
     skip(WAITING_PERIOD);
+    sunset.acceptMerkleRoot();
+
+    // the current merkle root cannot be set again
+    vm.expectRevert("Invalid new merkle root");
+    sunset.setPendingMerkleRoot(root);
+
     vm.stopPrank();
+  }
 
-    _expectUnauthorized(stranger, sunset.MANAGER());
+  function test_acceptMerkleRoot_unauthorized() public {
+    vm.prank(bot);
+    sunset.setPendingMerkleRoot(root);
+    skip(WAITING_PERIOD);
+
+    _expectUnauthorized(stranger, sunset.BOT());
     vm.prank(stranger);
-    sunset.acceptMerkleRoot(none);
+    sunset.acceptMerkleRoot();
 
-    // not funded at all
-    vm.prank(manager);
-    vm.expectRevert("Insufficient funding");
-    sunset.acceptMerkleRoot(none);
-
-    // one token short by 1 wei
-    _fund(ALLOC_A, ALLOC_B - 1);
-    vm.prank(manager);
-    vm.expectRevert("Insufficient funding");
-    sunset.acceptMerkleRoot(none);
-
-    tokenB.mint(address(sunset), 1);
-    vm.prank(manager);
-    sunset.acceptMerkleRoot(none); // success
-
-    assertEq(root, sunset.merkleRoot());
-    assertEq(bytes32(0), sunset.pendingMerkleRoot());
-    assertEq(type(uint256).max, sunset.lastSetTime());
-    assertTrue(sunset.tokens(address(tokenA)));
-    assertTrue(sunset.tokens(address(tokenB)));
-    assertEq(ALLOC_A, sunset.totalAllocated(address(tokenA)));
-    assertEq(ALLOC_B, sunset.totalAllocated(address(tokenB)));
-
-    (address[] memory t, uint256[] memory x) = sunset.getPendingAllocation();
-    assertEq(0, t.length);
-    assertEq(0, x.length);
+    _expectUnauthorized(pauser, sunset.BOT());
+    vm.prank(pauser);
+    sunset.acceptMerkleRoot();
   }
 
   function test_revokePendingMerkleRoot() public {
@@ -282,30 +250,90 @@ contract SunsetClaimTest is Test {
     vm.expectRevert("Pending merkle root is zero");
     sunset.revokePendingMerkleRoot();
 
-    vm.prank(manager);
-    sunset.setPendingMerkleRoot(root, _tokens(), _allocated(ALLOC_A, ALLOC_B));
+    vm.prank(bot);
+    sunset.setPendingMerkleRoot(root);
 
+    _expectUnauthorized(stranger, sunset.MANAGER());
     vm.prank(stranger);
-    vm.expectRevert("Not allowed");
     sunset.revokePendingMerkleRoot();
 
-    // the pauser can stop a wrong ledger
+    _expectUnauthorized(pauser, sunset.MANAGER());
     vm.prank(pauser);
+    sunset.revokePendingMerkleRoot();
+
+    _expectUnauthorized(bot, sunset.MANAGER());
+    vm.prank(bot);
+    sunset.revokePendingMerkleRoot();
+
+    vm.prank(manager);
     sunset.revokePendingMerkleRoot();
     assertEq(bytes32(0), sunset.pendingMerkleRoot());
     assertEq(type(uint256).max, sunset.lastSetTime());
 
-    // a revoked ledger cannot be accepted, and a new one can be proposed
-    _fund(ALLOC_A, ALLOC_B);
+    // a revoked merkle root cannot be accepted, and it can be set again
     skip(WAITING_PERIOD);
-    vm.startPrank(manager);
+    vm.startPrank(bot);
     vm.expectRevert("Invalid pending merkle root");
-    sunset.acceptMerkleRoot(new address[](0));
+    sunset.acceptMerkleRoot();
 
-    sunset.setPendingMerkleRoot(root, _tokens(), _allocated(ALLOC_A, ALLOC_B));
-    sunset.revokePendingMerkleRoot(); // the manager can revoke too
-    assertEq(bytes32(0), sunset.pendingMerkleRoot());
+    sunset.setPendingMerkleRoot(root);
+    assertEq(root, sunset.pendingMerkleRoot());
     vm.stopPrank();
+  }
+
+  /* ---------------------------- token whitelist ---------------------------- */
+
+  function test_setTokenWhitelist() public {
+    assertTrue(sunset.tokens(address(tokenA)));
+    assertTrue(sunset.tokens(address(tokenB)));
+
+    MockERC20 other = new MockERC20("other", "O");
+    address[] memory t = new address[](2);
+    bool[] memory w = new bool[](2);
+    t[0] = address(other);
+    w[0] = true;
+    t[1] = address(tokenB);
+    w[1] = false;
+
+    _expectUnauthorized(bot, sunset.MANAGER());
+    vm.prank(bot);
+    sunset.setTokenWhitelist(t, w);
+
+    _expectUnauthorized(admin, sunset.MANAGER());
+    vm.prank(admin);
+    sunset.setTokenWhitelist(t, w);
+
+    vm.startPrank(manager);
+
+    vm.expectRevert("Invalid input lengths");
+    sunset.setTokenWhitelist(t, new bool[](1));
+
+    vm.expectRevert("Invalid token address");
+    sunset.setTokenWhitelist(new address[](1), new bool[](1));
+
+    sunset.setTokenWhitelist(t, w);
+    vm.stopPrank();
+
+    assertTrue(sunset.tokens(address(other)));
+    assertFalse(sunset.tokens(address(tokenB)));
+    assertTrue(sunset.tokens(address(tokenA)));
+  }
+
+  function test_setTokenWhitelist_removedTokenStopsClaims() public {
+    _activate();
+
+    _whitelist(address(tokenB), false);
+
+    vm.expectRevert("Token not supported");
+    sunset.claim(alice, address(tokenB), 30 ether, _proof(leaves, 2));
+
+    // the other token is unaffected
+    sunset.claim(alice, address(tokenA), 100 ether, _proof(leaves, 0));
+
+    // whitelisting it again reopens the claim
+    _whitelist(address(tokenB), true);
+    sunset.claim(alice, address(tokenB), 30 ether, _proof(leaves, 2));
+    assertEq(30 ether, tokenB.balanceOf(alice));
   }
 
   /* ---------------------------- claim ---------------------------- */
@@ -320,8 +348,7 @@ contract SunsetClaimTest is Test {
     assertEq(100 ether, tokenA.balanceOf(alice));
     assertEq(0, tokenA.balanceOf(stranger));
     assertEq(100 ether, sunset.claimed(alice, address(tokenA)));
-    assertEq(100 ether, sunset.totalClaimed(address(tokenA)));
-    assertEq(ALLOC_A - 100 ether, tokenA.balanceOf(address(sunset)));
+    assertEq(TOTAL_A - 100 ether, tokenA.balanceOf(address(sunset)));
 
     // no double claim
     vm.expectRevert("Invalid total amount");
@@ -334,8 +361,6 @@ contract SunsetClaimTest is Test {
     assertEq(30 ether, tokenB.balanceOf(alice));
     assertEq(50 ether, tokenA.balanceOf(bob));
     assertEq(20 ether, tokenA.balanceOf(carol));
-    assertEq(ALLOC_A, sunset.totalClaimed(address(tokenA)));
-    assertEq(ALLOC_B, sunset.totalClaimed(address(tokenB)));
     assertEq(0, tokenA.balanceOf(address(sunset)));
     assertEq(0, tokenB.balanceOf(address(sunset)));
   }
@@ -363,50 +388,26 @@ contract SunsetClaimTest is Test {
     sunset.claim(alice, address(tokenA), 0, _proof(leaves, 0));
   }
 
-  function test_batchClaim() public {
-    _activate();
-
-    address[] memory accounts = new address[](2);
-    address[] memory tokens = new address[](2);
-    uint256[] memory amounts = new uint256[](2);
-    bytes32[][] memory proofs = new bytes32[][](2);
-
-    accounts[0] = alice;
-    tokens[0] = address(tokenA);
-    amounts[0] = 100 ether;
-    proofs[0] = _proof(leaves, 0);
-
-    accounts[1] = alice;
-    tokens[1] = address(tokenB);
-    amounts[1] = 30 ether;
-    proofs[1] = _proof(leaves, 2);
-
-    vm.expectRevert("Invalid input lengths");
-    sunset.batchClaim(accounts, tokens, new uint256[](1), proofs);
-
-    sunset.batchClaim(accounts, tokens, amounts, proofs);
-
-    assertEq(100 ether, tokenA.balanceOf(alice));
-    assertEq(30 ether, tokenB.balanceOf(alice));
-  }
-
-  function test_claim_exceedsAllocation() public {
-    // the declared total of token A is 20 short of the sum of its leaves
-    uint256 declared = ALLOC_A - 20 ether;
-    _fund(ALLOC_A, ALLOC_B);
-    vm.startPrank(manager);
-    sunset.setPendingMerkleRoot(root, _tokens(), _allocated(declared, ALLOC_B));
+  function test_claim_underfunded() public {
+    // the contract does not check its balance against the ledger: a short balance fails at transfer
+    _fund(TOTAL_A - 20 ether, TOTAL_B);
+    vm.startPrank(bot);
+    sunset.setPendingMerkleRoot(root);
     skip(WAITING_PERIOD);
-    sunset.acceptMerkleRoot(new address[](0));
+    sunset.acceptMerkleRoot();
     vm.stopPrank();
 
     sunset.claim(alice, address(tokenA), 100 ether, _proof(leaves, 0));
     sunset.claim(bob, address(tokenA), 50 ether, _proof(leaves, 1));
 
-    // the contract still holds 20 A, but the ledger may not pay more than it declared
-    assertEq(20 ether, tokenA.balanceOf(address(sunset)));
-    vm.expectRevert("Exceeds allocation");
+    vm.expectRevert();
     sunset.claim(carol, address(tokenA), 20 ether, _proof(leaves, 3));
+    assertEq(0, sunset.claimed(carol, address(tokenA)));
+
+    // once topped up, the same claim goes through
+    tokenA.mint(address(sunset), 20 ether);
+    sunset.claim(carol, address(tokenA), 20 ether, _proof(leaves, 3));
+    assertEq(20 ether, tokenA.balanceOf(carol));
   }
 
   function test_claim_paused() public {
@@ -433,6 +434,92 @@ contract SunsetClaimTest is Test {
     assertEq(100 ether, tokenA.balanceOf(alice));
   }
 
+  /* ---------------------------- batch claim ---------------------------- */
+
+  function _aliceBatch()
+    internal
+    view
+    returns (
+      address[] memory accounts,
+      address[] memory tokens,
+      uint256[] memory amounts,
+      bytes32[][] memory proofs
+    )
+  {
+    accounts = new address[](2);
+    tokens = new address[](2);
+    amounts = new uint256[](2);
+    proofs = new bytes32[][](2);
+
+    accounts[0] = alice;
+    tokens[0] = address(tokenA);
+    amounts[0] = 100 ether;
+    proofs[0] = _proof(leaves, 0);
+
+    accounts[1] = alice;
+    tokens[1] = address(tokenB);
+    amounts[1] = 30 ether;
+    proofs[1] = _proof(leaves, 2);
+  }
+
+  function test_batchClaim() public {
+    _activate();
+    (
+      address[] memory accounts,
+      address[] memory tokens,
+      uint256[] memory amounts,
+      bytes32[][] memory proofs
+    ) = _aliceBatch();
+
+    vm.expectRevert("Invalid input lengths");
+    sunset.batchClaim(accounts, tokens, new uint256[](1), proofs);
+
+    sunset.batchClaim(accounts, tokens, amounts, proofs);
+
+    assertEq(100 ether, tokenA.balanceOf(alice));
+    assertEq(30 ether, tokenB.balanceOf(alice));
+  }
+
+  function test_batchClaim_skipsSettledItems() public {
+    _activate();
+    (
+      address[] memory accounts,
+      address[] memory tokens,
+      uint256[] memory amounts,
+      bytes32[][] memory proofs
+    ) = _aliceBatch();
+
+    // someone settles the first item before the batch lands
+    vm.prank(stranger);
+    sunset.claim(alice, address(tokenA), 100 ether, _proof(leaves, 0));
+
+    sunset.batchClaim(accounts, tokens, amounts, proofs);
+
+    assertEq(100 ether, tokenA.balanceOf(alice));
+    assertEq(30 ether, tokenB.balanceOf(alice));
+
+    // a total below what was claimed is still rejected
+    amounts[0] = 99 ether;
+    vm.expectRevert("Invalid total amount");
+    sunset.batchClaim(accounts, tokens, amounts, proofs);
+  }
+
+  function test_batchClaim_paused() public {
+    _activate();
+    (
+      address[] memory accounts,
+      address[] memory tokens,
+      uint256[] memory amounts,
+      bytes32[][] memory proofs
+    ) = _aliceBatch();
+
+    vm.prank(pauser);
+    sunset.pause();
+
+    vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
+    sunset.batchClaim(accounts, tokens, amounts, proofs);
+  }
+
   /* ---------------------------- deadline ---------------------------- */
 
   function test_claim_deadline() public {
@@ -454,6 +541,10 @@ contract SunsetClaimTest is Test {
     vm.prank(stranger);
     sunset.extendClaimDeadline(claimDeadline + 30 days);
 
+    _expectUnauthorized(bot, sunset.MANAGER());
+    vm.prank(bot);
+    sunset.extendClaimDeadline(claimDeadline + 30 days);
+
     vm.startPrank(manager);
 
     // never earlier, never the same
@@ -472,8 +563,35 @@ contract SunsetClaimTest is Test {
 
     vm.prank(manager);
     vm.expectRevert("Claim not ended");
-    sunset.sweep(address(tokenA));
+    sunset.sweep(address(tokenA), receiver);
   }
+
+  function test_extendClaimDeadline_bounds() public {
+    vm.startPrank(manager);
+
+    vm.expectRevert("Invalid claim deadline");
+    sunset.extendClaimDeadline(block.timestamp + 4 * 365 days + 1);
+
+    sunset.extendClaimDeadline(block.timestamp + 4 * 365 days);
+    assertEq(block.timestamp + 4 * 365 days, sunset.claimDeadline());
+
+    vm.stopPrank();
+  }
+
+  function test_extendClaimDeadline_afterDeadline() public {
+    _activate();
+
+    vm.warp(claimDeadline + 1);
+    vm.startPrank(manager);
+    sunset.sweep(address(tokenA), receiver);
+
+    // a swept contract cannot be reopened
+    vm.expectRevert("Claim ended");
+    sunset.extendClaimDeadline(claimDeadline + 30 days);
+    vm.stopPrank();
+  }
+
+  /* ---------------------------- sweep ---------------------------- */
 
   function test_sweep() public {
     _activate();
@@ -482,159 +600,214 @@ contract SunsetClaimTest is Test {
     // nobody can take funds out before the deadline
     vm.prank(manager);
     vm.expectRevert("Claim not ended");
-    sunset.sweep(address(tokenA));
+    sunset.sweep(address(tokenA), receiver);
 
     vm.warp(claimDeadline);
     vm.prank(manager);
     vm.expectRevert("Claim not ended");
-    sunset.sweep(address(tokenA));
+    sunset.sweep(address(tokenA), receiver);
 
     vm.warp(claimDeadline + 1);
 
     _expectUnauthorized(stranger, sunset.MANAGER());
     vm.prank(stranger);
-    sunset.sweep(address(tokenA));
+    sunset.sweep(address(tokenA), receiver);
 
     _expectUnauthorized(admin, sunset.MANAGER());
     vm.prank(admin);
-    sunset.sweep(address(tokenA));
+    sunset.sweep(address(tokenA), receiver);
+
+    _expectUnauthorized(bot, sunset.MANAGER());
+    vm.prank(bot);
+    sunset.sweep(address(tokenA), receiver);
 
     vm.startPrank(manager);
-    sunset.sweep(address(tokenA));
-    sunset.sweep(address(tokenB));
+
+    vm.expectRevert("Invalid receiver address");
+    sunset.sweep(address(tokenA), address(0));
+
+    sunset.sweep(address(tokenA), receiver);
+    sunset.sweep(address(tokenB), receiver);
     vm.stopPrank();
 
-    // the remainder goes to the treasury, not to the caller
-    assertEq(ALLOC_A - 100 ether, tokenA.balanceOf(treasury));
-    assertEq(ALLOC_B, tokenB.balanceOf(treasury));
+    // the remainder goes to the given receiver, not to the caller
+    assertEq(TOTAL_A - 100 ether, tokenA.balanceOf(receiver));
+    assertEq(TOTAL_B, tokenB.balanceOf(receiver));
     assertEq(0, tokenA.balanceOf(manager));
     assertEq(0, tokenA.balanceOf(address(sunset)));
     assertEq(0, tokenB.balanceOf(address(sunset)));
   }
 
-  function test_sweep_tokenOutsideLedger() public {
-    // a token sent by mistake is stuck until the deadline, then recoverable to the treasury
+  function test_sweep_tokenOutsideWhitelist() public {
+    // a token sent by mistake is stuck until the deadline, then recoverable
     MockERC20 other = new MockERC20("other", "O");
     other.mint(address(sunset), 5 ether);
 
     vm.prank(manager);
     vm.expectRevert("Claim not ended");
-    sunset.sweep(address(other));
+    sunset.sweep(address(other), receiver);
 
     vm.warp(claimDeadline + 1);
     vm.prank(manager);
-    sunset.sweep(address(other));
-    assertEq(5 ether, other.balanceOf(treasury));
+    sunset.sweep(address(other), receiver);
+    assertEq(5 ether, other.balanceOf(receiver));
   }
 
-  /* ---------------------------- replacing the ledger ---------------------------- */
+  /* ---------------------------- replacing the merkle root ---------------------------- */
 
-  function test_replaceLedger() public {
+  function test_replaceMerkleRoot() public {
     _activate();
     sunset.claim(alice, address(tokenA), 100 ether, _proof(leaves, 0));
 
-    // ledger 2 raises alice to 150 A and bob to 60 A (cumulative), adds stranger, drops token B
+    // ledger 2 raises alice to 150 A and bob to 60 A (cumulative) and adds stranger
     bytes32[4] memory leaves2;
     leaves2[0] = _leaf(alice, address(tokenA), 150 ether);
     leaves2[1] = _leaf(bob, address(tokenA), 60 ether);
     leaves2[2] = _leaf(stranger, address(tokenA), 1 ether);
     leaves2[3] = leaves[3];
     bytes32 root2 = _root(leaves2);
-    uint256 allocA2 = 231 ether;
-
-    address[] memory t = new address[](1);
-    t[0] = address(tokenA);
-    uint256[] memory x = new uint256[](1);
-    x[0] = allocA2;
-    address[] memory old = new address[](1);
-    old[0] = address(tokenB);
-
-    vm.startPrank(manager);
-    sunset.setPendingMerkleRoot(root2, t, x);
-    skip(WAITING_PERIOD);
-
-    // 70 A left in the contract, 131 A still owed under ledger 2
-    vm.expectRevert("Insufficient funding");
-    sunset.acceptMerkleRoot(old);
-    vm.stopPrank();
-
     tokenA.mint(address(sunset), 61 ether);
-    vm.prank(manager);
-    sunset.acceptMerkleRoot(old);
 
+    vm.startPrank(bot);
+    sunset.setPendingMerkleRoot(root2);
+
+    // the current merkle root stays in force during the waiting period
+    vm.stopPrank();
+    sunset.claim(carol, address(tokenA), 20 ether, _proof(leaves, 3));
+
+    skip(WAITING_PERIOD);
+    vm.prank(bot);
+    sunset.acceptMerkleRoot();
     assertEq(root2, sunset.merkleRoot());
-    assertEq(allocA2, sunset.totalAllocated(address(tokenA)));
-    assertFalse(sunset.tokens(address(tokenB)));
-    assertEq(0, sunset.totalAllocated(address(tokenB)));
 
-    // the old ledger's proofs are dead
+    // the old merkle root's proofs are dead
     vm.expectRevert("Invalid proof");
     sunset.claim(bob, address(tokenA), 50 ether, _proof(leaves, 1));
-    vm.expectRevert("Token not supported");
+    vm.expectRevert("Invalid proof");
     sunset.claim(alice, address(tokenB), 30 ether, _proof(leaves, 2));
 
     // alice only gets the difference
     sunset.claim(alice, address(tokenA), 150 ether, _proof(leaves2, 0));
     assertEq(150 ether, tokenA.balanceOf(alice));
-    assertEq(150 ether, sunset.totalClaimed(address(tokenA)));
 
     sunset.claim(bob, address(tokenA), 60 ether, _proof(leaves2, 1));
     sunset.claim(stranger, address(tokenA), 1 ether, _proof(leaves2, 2));
-    sunset.claim(carol, address(tokenA), 20 ether, _proof(leaves2, 3));
     assertEq(0, tokenA.balanceOf(address(sunset)));
 
-    // token B dropped from the ledger stays in the contract until the deadline
-    assertEq(ALLOC_B, tokenB.balanceOf(address(sunset)));
+    // carol was paid under ledger 1 and has nothing more to claim
+    vm.expectRevert("Invalid total amount");
+    sunset.claim(carol, address(tokenA), 20 ether, _proof(leaves2, 3));
   }
 
-  function test_replaceLedger_allocationBelowClaimed() public {
+  function test_replaceMerkleRoot_whilePaused() public {
     _activate();
+
+    // ledger 1 is found to be wrong: alice should get 80 A, not 100
+    vm.prank(pauser);
+    sunset.pause();
+
+    bytes32[4] memory leaves2 = [_leaf(alice, address(tokenA), 80 ether), leaves[1], leaves[2], leaves[3]];
+    bytes32 root2 = _root(leaves2);
+
+    // the manager replaces it without ever reopening claims under ledger 1
+    vm.startPrank(manager);
+    sunset.setPendingMerkleRoot(root2);
+    skip(WAITING_PERIOD);
+    sunset.acceptMerkleRoot();
+    vm.stopPrank();
+
+    assertTrue(sunset.paused());
+    vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
+    sunset.claim(alice, address(tokenA), 80 ether, _proof(leaves2, 0));
+
+    vm.prank(manager);
+    sunset.unpause();
+
+    vm.expectRevert("Invalid proof");
     sunset.claim(alice, address(tokenA), 100 ether, _proof(leaves, 0));
 
-    vm.startPrank(manager);
-    sunset.setPendingMerkleRoot(bytes32(uint256(1)), _tokens(), _allocated(99 ether, ALLOC_B));
+    sunset.claim(alice, address(tokenA), 80 ether, _proof(leaves2, 0));
+    sunset.claim(bob, address(tokenA), 50 ether, _proof(leaves2, 1));
+    sunset.claim(carol, address(tokenA), 20 ether, _proof(leaves2, 3));
+    assertEq(80 ether, tokenA.balanceOf(alice));
+    assertEq(20 ether, tokenA.balanceOf(address(sunset)));
+  }
+
+  /* ---------------------------- bot ---------------------------- */
+
+  function test_bot_blockedWhilePaused() public {
+    vm.prank(pauser);
+    sunset.pause();
+
+    // a paused contract takes no merkle root from the bot
+    vm.prank(bot);
+    vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
+    sunset.setPendingMerkleRoot(root);
+
+    vm.prank(manager);
+    sunset.unpause();
+
+    vm.prank(bot);
+    sunset.setPendingMerkleRoot(root);
     skip(WAITING_PERIOD);
-    vm.expectRevert("Allocation below claimed");
-    sunset.acceptMerkleRoot(new address[](0));
+
+    vm.prank(pauser);
+    sunset.pause();
+
+    // nor does it let the bot accept one it set earlier
+    vm.prank(bot);
+    vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
+    sunset.acceptMerkleRoot();
+
+    // the bot cannot lift the pause
+    _expectUnauthorized(bot, sunset.MANAGER());
+    vm.prank(bot);
+    sunset.unpause();
+
+    // the manager can still accept, or revoke, while paused
+    vm.prank(manager);
+    sunset.acceptMerkleRoot();
+    assertEq(root, sunset.merkleRoot());
+  }
+
+  function test_bot_managedByManager() public {
+    address newBot = makeAddr("newBot");
+    // read up front: a call made between vm.prank and the pranked call would consume the prank
+    bytes32 botRole = sunset.BOT();
+
+    // the admin of the BOT role is MANAGER, not DEFAULT_ADMIN_ROLE
+    _expectUnauthorized(admin, sunset.MANAGER());
+    vm.prank(admin);
+    sunset.grantRole(botRole, newBot);
+
+    vm.startPrank(manager);
+    sunset.revokeRole(botRole, bot);
+    sunset.grantRole(botRole, newBot);
     vm.stopPrank();
+
+    _expectUnauthorized(bot, botRole);
+    vm.prank(bot);
+    sunset.setPendingMerkleRoot(root);
+
+    vm.prank(newBot);
+    sunset.setPendingMerkleRoot(root);
+    assertEq(root, sunset.pendingMerkleRoot());
   }
 
-  function test_acceptMerkleRoot_afterDeadline() public {
-    _fund(ALLOC_A, ALLOC_B);
-    vm.prank(manager);
-    sunset.setPendingMerkleRoot(root, _tokens(), _allocated(ALLOC_A, ALLOC_B));
+  /* ---------------------------- admin and upgrade ---------------------------- */
 
-    vm.warp(claimDeadline);
-    vm.prank(manager);
-    vm.expectRevert("Claim ended");
-    sunset.acceptMerkleRoot(new address[](0));
-  }
-
-  /* ---------------------------- roles ---------------------------- */
-
-  function test_adminCannotMoveFunds() public {
+  function test_adminHasNoOperationalRole() public {
     _activate();
 
-    // the admin only manages roles; every fund-moving call needs MANAGER
+    // the admin manages roles and upgrades only
     vm.startPrank(admin);
     _expectUnauthorized(admin, sunset.MANAGER());
     sunset.extendClaimDeadline(claimDeadline + 1);
-    _expectUnauthorized(admin, sunset.MANAGER());
-    sunset.setPendingMerkleRoot(bytes32(uint256(1)), _tokens(), _allocated(ALLOC_A, ALLOC_B));
+    _expectUnauthorized(admin, sunset.BOT());
+    sunset.setPendingMerkleRoot(bytes32(uint256(1)));
     _expectUnauthorized(admin, sunset.PAUSER());
     sunset.pause();
     vm.stopPrank();
-  }
-
-  /* ---------------------------- upgrade ---------------------------- */
-
-  function test_initialize_onlyOnce() public {
-    vm.expectRevert(Initializable.InvalidInitialization.selector);
-    sunset.initialize(admin, manager, pauser, treasury, claimDeadline, WAITING_PERIOD);
-
-    // the implementation itself can never be initialized
-    vm.expectRevert(Initializable.InvalidInitialization.selector);
-    impl.initialize(admin, manager, pauser, treasury, claimDeadline, WAITING_PERIOD);
   }
 
   function test_upgrade() public {
@@ -656,11 +829,10 @@ contract SunsetClaimTest is Test {
 
     // state survives the upgrade
     assertEq(root, sunset.merkleRoot());
-    assertEq(treasury, sunset.treasury());
     assertEq(claimDeadline, sunset.claimDeadline());
     assertEq(WAITING_PERIOD, sunset.waitingPeriod());
+    assertTrue(sunset.tokens(address(tokenA)));
     assertEq(100 ether, sunset.claimed(alice, address(tokenA)));
-    assertEq(100 ether, sunset.totalClaimed(address(tokenA)));
 
     sunset.claim(bob, address(tokenA), 50 ether, _proof(leaves, 1));
     assertEq(50 ether, tokenA.balanceOf(bob));
